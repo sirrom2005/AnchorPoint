@@ -21,7 +21,7 @@ class AlertService {
     _sosAlertController.add(sosData);
 
     // 3. Vibration pattern (SOS in Morse: ... --- ...)
-    if (await Vibration.hasVibrator() ?? false) {
+    if (await Vibration.hasVibrator()) {
       Vibration.vibrate(
         pattern: [500, 200, 200, 200, 200, 200, 500, 500, 200, 500, 200, 500, 500, 200, 200, 200, 200, 200],
         intensities: [0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255],
