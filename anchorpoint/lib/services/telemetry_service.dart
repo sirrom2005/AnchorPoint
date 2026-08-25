@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:math';
+import 'package:battery_plus/battery_plus.dart';
+import 'package:geolocator/geolocator.dart';
 
 class TelemetryData {
   final double batteryLevel;
@@ -22,18 +24,49 @@ class TelemetryService {
   factory TelemetryService() => _instance;
   TelemetryService._internal();
 
+  final _battery = Battery();
   final _random = Random();
+
+  Future<void> initialize() async {
+    bool serviceEnabled;
+    LocationPermission permission;
+
+    serviceEnabled = await Geolocator.isLocationServiceEnabled();
+    if (!serviceEnabled) return;
+
+    permission = await Geolocator.checkPermission();
+    if (permission == LocationPermission.denied) {
+      permission = await Geolocator.requestPermission();
+      if (permission == LocationPermission.denied) return;
+    }
+    
+    if (permission == LocationPermission.deniedForever) return;
+  }
 
   Stream<TelemetryData> get telemetryStream async* {
     while (true) {
+      final batteryLevel = (await _battery.batteryLevel).toDouble();
+      
+      Position? position;
+      try {
+        position = await Geolocator.getCurrentPosition(
+          desiredAccuracy: LocationAccuracy.high,
+          timeLimit: const Duration(seconds: 5),
+        );
+      } catch (e) {
+        // Fallback to last known or default if GPS is shielded
+        position = await Geolocator.getLastKnownPosition();
+      }
+
       yield TelemetryData(
-        batteryLevel: 92.0 - (_random.nextDouble() * 0.5),
-        consumptionRate: 2.1 + (_random.nextDouble() * 0.2),
-        latitude: 17.9712 + (_random.nextDouble() * 0.0001),
-        longitude: -76.7928 + (_random.nextDouble() * 0.0001),
-        geohash: 'd71r9',
+        batteryLevel: batteryLevel,
+        consumptionRate: 2.1 + (_random.nextDouble() * 0.2), // Still simulated for now
+        latitude: position?.latitude ?? 17.9712,
+        longitude: position?.longitude ?? -76.7928,
+        geohash: 'd71r9', // Mock geohash for now
       );
-      await Future.delayed(const Duration(seconds: 10));
+      
+      await Future.delayed(const Duration(seconds: 15));
     }
   }
 

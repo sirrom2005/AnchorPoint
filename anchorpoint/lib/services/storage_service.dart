@@ -6,10 +6,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 class StorageService {
   static const String _statusKey = 'volunteer_status';
   static const String _emergencyKey = 'emergency_mode';
+  static const String _bleKey = 'ble_enabled';
+  static const String _wifiKey = 'wifi_enabled';
+  static const String _txPowerKey = 'tx_power';
   static const String _profileNameKey = 'user_name';
   static const String _profileRoleKey = 'user_role';
   static const String _sosFile = 'sos_history.json';
   static const String _resourcesFile = 'posted_resources.json';
+  static const String _chatFile = 'chat_history.json';
 
   // Volunteer Status
   Future<bool> getVolunteerStatus() async {
@@ -20,6 +24,37 @@ class StorageService {
   Future<void> setVolunteerStatus(bool status) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_statusKey, status);
+  }
+
+  // Hardware Toggles
+  Future<bool> getBleEnabled() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_bleKey) ?? true;
+  }
+
+  Future<void> setBleEnabled(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_bleKey, enabled);
+  }
+
+  Future<bool> getWifiEnabled() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_wifiKey) ?? false;
+  }
+
+  Future<void> setWifiEnabled(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_wifiKey, enabled);
+  }
+
+  Future<double> getTxPower() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getDouble(_txPowerKey) ?? 0.7;
+  }
+
+  Future<void> setTxPower(double value) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble(_txPowerKey, value);
   }
 
   // Emergency Mode
@@ -93,6 +128,52 @@ class StorageService {
     return _filterExpired(resources);
   }
 
+  // Chat History
+  Future<void> saveChatMessage(String nodeId, Map<String, dynamic> message) async {
+    final history = await getChatHistory(nodeId);
+    history.add(message);
+    await saveChatThread(nodeId, history);
+  }
+
+  Future<void> saveChatThread(String nodeId, List<dynamic> thread) async {
+    final directory = await getApplicationDocumentsDirectory();
+    final file = File('${directory.path}/$_chatFile');
+    Map<String, dynamic> allHistory = {};
+    
+    if (await file.exists()) {
+      final content = await file.readAsString();
+      allHistory = jsonDecode(content) as Map<String, dynamic>;
+    }
+
+    allHistory[nodeId] = thread;
+    await file.writeAsString(jsonEncode(allHistory));
+  }
+
+  Future<List<dynamic>> getChatHistory(String nodeId) async {
+    final directory = await getApplicationDocumentsDirectory();
+    final file = File('${directory.path}/$_chatFile');
+    
+    if (await file.exists()) {
+      final content = await file.readAsString();
+      final allHistory = jsonDecode(content) as Map<String, dynamic>;
+      return (allHistory[nodeId] as List<dynamic>?) ?? [];
+    }
+    
+    return [];
+  }
+
+  Future<void> clearChatHistory(String nodeId) async {
+    final directory = await getApplicationDocumentsDirectory();
+    final file = File('${directory.path}/$_chatFile');
+    
+    if (await file.exists()) {
+      final content = await file.readAsString();
+      final allHistory = jsonDecode(content) as Map<String, dynamic>;
+      allHistory.remove(nodeId);
+      await file.writeAsString(jsonEncode(allHistory));
+    }
+  }
+
   List<dynamic> _filterExpired(List<dynamic> list) {
     final now = DateTime.now();
     return list.where((item) {
@@ -105,5 +186,11 @@ class StorageService {
         return true;
       }
     }).toList();
+  }
+
+  // Helper for background access
+  Future<String> getDocumentsPath() async {
+    final directory = await getApplicationDocumentsDirectory();
+    return directory.path;
   }
 }
