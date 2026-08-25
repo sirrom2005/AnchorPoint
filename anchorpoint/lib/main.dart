@@ -1,10 +1,60 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import 'package:flutter_background_service/flutter_background_service.dart';
 
 import 'mesh_radar_dashboard_screen.dart';
 import 'services/alert_service.dart';
+import 'services/telemetry_service.dart';
+import 'services/mesh_service.dart';
+import 'services/service_locator.dart';
+import 'services/storage_service.dart';
 
-void main() {
+void main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  
+  // 1. Initialize Service Locator (DI)
+  await setupServiceLocator();
+  
+  // 2. Initialize Background Mesh Listener
+  await initializeBackgroundService();
+  
   runApp(const AnchorPointApp());
+}
+
+Future<void> initializeBackgroundService() async {
+  final service = FlutterBackgroundService();
+  
+  await service.configure(
+    androidConfiguration: AndroidConfiguration(
+      onStart: onStart,
+      autoStart: true,
+      isForegroundMode: true,
+      notificationChannelId: 'anchorpoint_mesh',
+      initialNotificationTitle: 'AnchorPoint Mesh Active',
+      initialNotificationContent: 'Monitoring nearby SOS signals...',
+      foregroundServiceNotificationId: 888,
+    ),
+    iosConfiguration: IosConfiguration(
+      autoStart: true,
+      onForeground: onStart,
+      onBackground: onIosBackground,
+    ),
+  );
+}
+
+@pragma('vm:entry-point')
+void onStart(ServiceInstance service) async {
+  // Use a separate setup for background isolation if needed
+  // For now, keep mesh engine alive
+  print('AnchorPoint Background Mesh Service Started');
+  
+  // Minimal background task: Listen for critical mesh packets
+  // In a real app, you'd re-initialize a headless MeshEngine here
+}
+
+@pragma('vm:entry-point')
+bool onIosBackground(ServiceInstance service) {
+  return true;
 }
 
 class AnchorPointApp extends StatefulWidget {
@@ -15,13 +65,13 @@ class AnchorPointApp extends StatefulWidget {
 }
 
 class _AnchorPointAppState extends State<AnchorPointApp> {
-  final AlertService _alertService = AlertService();
   final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
 
   @override
   void initState() {
     super.initState();
-    _alertService.sosAlerts.listen((sosData) {
+    sl<TelemetryService>().initialize();
+    sl<AlertService>().sosAlerts.listen((sosData) {
       _showGlobalSOSAlert(sosData);
     });
   }
@@ -46,19 +96,25 @@ class _AnchorPointAppState extends State<AnchorPointApp> {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      navigatorKey: navigatorKey,
-      title: 'AnchorPoint Mesh Network',
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData.dark().copyWith(
-        scaffoldBackgroundColor: const Color(0xFF0A0E14),
-        colorScheme: const ColorScheme.dark(
-          primary: Color(0xFFFF3344),
-          secondary: Color(0xFF00E676),
-          surface: Color(0xFF121820),
+    return MultiProvider(
+      providers: [
+        ChangeNotifierProvider(create: (_) => sl<MeshService>()),
+        // Other global state if needed
+      ],
+      child: MaterialApp(
+        navigatorKey: navigatorKey,
+        title: 'AnchorPoint Mesh Network',
+        debugShowCheckedModeBanner: false,
+        theme: ThemeData.dark().copyWith(
+          scaffoldBackgroundColor: const Color(0xFF0A0E14),
+          colorScheme: const ColorScheme.dark(
+            primary: Color(0xFFFF3344),
+            secondary: Color(0xFF00E676),
+            surface: Color(0xFF121820),
+          ),
         ),
+        home: const MeshRadarDashboardScreen(),
       ),
-      home: const MeshRadarDashboardScreen(),
     );
   }
 }
@@ -116,7 +172,7 @@ class _SOSAlertOverlay extends StatelessWidget {
                     padding: const EdgeInsets.symmetric(horizontal: 50, vertical: 15),
                   ),
                   onPressed: () {
-                    AlertService().stopAlert();
+                    sl<AlertService>().stopAlert();
                     Navigator.pop(context);
                   },
                   child: const Text('ACKNOWLEDGE & STOP ALARM', style: TextStyle(fontWeight: FontWeight.bold)),
