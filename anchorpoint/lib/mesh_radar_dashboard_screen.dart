@@ -1,6 +1,8 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
+import 'package:provider/provider.dart';
+import 'package:permission_handler/permission_handler.dart';
 
 import 'sos_triage_screen.dart';
 import 'offer_help_screen.dart';
@@ -12,6 +14,7 @@ import 'search_screen.dart';
 import 'services/mesh_service.dart';
 import 'services/storage_service.dart';
 import 'services/telemetry_service.dart';
+import 'services/service_locator.dart';
 import 'map_screen.dart';
 import 'mesh_node.dart';
 
@@ -26,18 +29,12 @@ class MeshRadarDashboardScreen extends StatefulWidget {
 class _MeshRadarDashboardScreenState extends State<MeshRadarDashboardScreen>
     with SingleTickerProviderStateMixin {
   late AnimationController _radarController;
-  final MeshService _meshService = MeshService();
-  final StorageService _storageService = StorageService();
-  final TelemetryService _telemetryService = TelemetryService();
-  
-  late List<MeshNode> _nodes;
   bool _emergencyMode = false;
   TelemetryData? _telemetry;
 
   @override
   void initState() {
     super.initState();
-    _nodes = _meshService.currentNodes;
     _radarController = AnimationController(
       vsync: this,
       duration: const Duration(seconds: 4),
@@ -47,7 +44,7 @@ class _MeshRadarDashboardScreenState extends State<MeshRadarDashboardScreen>
   }
 
   void _startTelemetry() {
-    _telemetryService.telemetryStream.listen((data) {
+    sl<TelemetryService>().telemetryStream.listen((data) {
       if (mounted) {
         setState(() => _telemetry = data);
       }
@@ -55,7 +52,7 @@ class _MeshRadarDashboardScreenState extends State<MeshRadarDashboardScreen>
   }
 
   Future<void> _loadEmergencyMode() async {
-    final mode = await _storageService.getEmergencyMode();
+    final mode = await sl<StorageService>().getEmergencyMode();
     if (mounted) {
       setState(() {
         _emergencyMode = mode;
@@ -83,40 +80,45 @@ class _MeshRadarDashboardScreenState extends State<MeshRadarDashboardScreen>
               child: Stack(
                 alignment: Alignment.center,
                 children: [
-                  AnimatedBuilder(
-                    animation: _radarController,
-                    builder: (context, child) {
-                      return GestureDetector(
-                        onTapUp: (details) {
-                          final RenderBox box = context.findRenderObject() as RenderBox;
-                          final center = Offset(box.size.width / 2, box.size.height / 2);
-                          final maxRadius = math.min(box.size.width, box.size.height) * 0.42;
+                  Consumer<MeshService>(
+                    builder: (context, meshService, child) {
+                      final nodes = meshService.currentNodes;
+                      return AnimatedBuilder(
+                        animation: _radarController,
+                        builder: (context, child) {
+                          return GestureDetector(
+                            onTapUp: (details) {
+                              final RenderBox box = context.findRenderObject() as RenderBox;
+                              final center = Offset(box.size.width / 2, box.size.height / 2);
+                              final maxRadius = math.min(box.size.width, box.size.height) * 0.42;
 
-                          for (var node in _nodes) {
-                            final normalizedDist = (node.distanceMeters / 1200.0).clamp(0.1, 1.0);
-                            final nodeRadius = normalizedDist * maxRadius;
-                            final radians = (node.angleDegrees - 90) * (math.pi / 180);
-                            final nodePos = Offset(
-                              center.dx + nodeRadius * math.cos(radians),
-                              center.dy + nodeRadius * math.sin(radians),
-                            );
+                              for (var node in nodes) {
+                                final normalizedDist = (node.distanceMeters / 1200.0).clamp(0.1, 1.0);
+                                final nodeRadius = normalizedDist * maxRadius;
+                                final radians = (node.angleDegrees - 90) * (math.pi / 180);
+                                final nodePos = Offset(
+                                  center.dx + nodeRadius * math.cos(radians),
+                                  center.dy + nodeRadius * math.sin(radians),
+                                );
 
-                            if ((details.localPosition - nodePos).distance < 20) {
-                              Navigator.push(context, MaterialPageRoute(builder: (context) => NodeDetailsScreen(node: node)));
-                              break;
-                            }
-                          }
+                                if ((details.localPosition - nodePos).distance < 20) {
+                                  Navigator.push(context, MaterialPageRoute(builder: (context) => NodeDetailsScreen(node: node)));
+                                  break;
+                                }
+                              }
+                            },
+                            child: CustomPaint(
+                              size: Size.infinite,
+                              painter: RadarPainter(
+                                sweepAngle: _radarController.value * 2 * math.pi,
+                                nodes: nodes,
+                                isLowPower: _emergencyMode,
+                              ),
+                            ),
+                          );
                         },
-                        child: CustomPaint(
-                          size: Size.infinite,
-                          painter: RadarPainter(
-                            sweepAngle: _radarController.value * 2 * math.pi,
-                            nodes: _nodes,
-                            isLowPower: _emergencyMode,
-                          ),
-                        ),
                       );
-                    },
+                    }
                   ),
                   Positioned(
                     top: 16,
@@ -127,9 +129,39 @@ class _MeshRadarDashboardScreenState extends State<MeshRadarDashboardScreen>
                         borderRadius: BorderRadius.circular(20),
                         border: Border.all(color: Colors.white24),
                       ),
-                      child: Text(
-                        'CONNECTED: ${_nodes.length} Nodes Nearby (100m - 1.2km)',
-                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.white70),
+                      child: Consumer<MeshService>(
+                        builder: (context, meshService, child) {
+                          String label = 'CONNECTED: ${meshService.currentNodes.length} Nodes Nearby';
+                          Color textColor = Colors.white70;
+                          
+                          if (meshService.status == MeshStatus.bluetoothOff) {
+                            label = '⚠️ BLUETOOTH IS OFF';
+                            textColor = Colors.orangeAccent;
+                          } else if (meshService.status == MeshStatus.error) {
+                            label = '❌ PERMISSIONS DENIED';
+                            textColor = Colors.redAccent;
+                          } else if (meshService.status == MeshStatus.initializing) {
+                            label = 'INITIALIZING MESH...';
+                          }
+
+                          return Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                label,
+                                style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: textColor),
+                              ),
+                              if (meshService.status == MeshStatus.error)
+                                Padding(
+                                  padding: const EdgeInsets.only(left: 8.0),
+                                  child: GestureDetector(
+                                    onTap: () => openAppSettings(),
+                                    child: const Text('OPEN SETTINGS', style: TextStyle(fontSize: 10, color: Colors.blue, decoration: TextDecoration.underline)),
+                                  ),
+                                ),
+                            ],
+                          );
+                        }
                       ),
                     ),
                   ),
@@ -278,7 +310,7 @@ class _MeshRadarDashboardScreenState extends State<MeshRadarDashboardScreen>
   }
 
   Widget _buildRecentBroadcastsDrawer() {
-    final broadcasts = _meshService.getRecentBroadcasts();
+    final broadcasts = sl<MeshService>().getRecentBroadcasts();
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(16),

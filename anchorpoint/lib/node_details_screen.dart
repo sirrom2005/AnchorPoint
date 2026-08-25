@@ -44,7 +44,7 @@ class NodeDetailsScreen extends StatelessWidget {
           Padding(
             padding: const EdgeInsets.all(20.0),
             child: OutlinedButton.icon(
-              onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (context) => ChatScreen(nodeId: node.id))),
+              onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (context) => ChatScreen(nodeId: node.id, remoteId: node.remoteId))),
               icon: const Icon(Icons.chat_bubble_outline),
               label: const Text('OPEN P2P CHAT CHANNEL'),
               style: OutlinedButton.styleFrom(minimumSize: const Size(double.infinity, 50)),

@@ -1,6 +1,15 @@
 import 'dart:async';
+import 'dart:io';
+import 'package:flutter/foundation.dart';
+import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import '../mesh_node.dart';
 import 'alert_service.dart';
+import 'mesh_engine.dart';
+import 'encryption_service.dart';
+import 'storage_service.dart';
+import 'service_locator.dart';
+
+enum MeshStatus { initializing, scanning, error, bluetoothOff }
 
 class BroadcastMessage {
   final String nodeId;
@@ -36,140 +45,95 @@ class VolunteerRequest {
   });
 }
 
-class MeshService {
-  static final MeshService _instance = MeshService._internal();
-  factory MeshService() => _instance;
-  MeshService._internal();
+class MeshService with ChangeNotifier {
+  final AlertService _alertService = sl<AlertService>();
+  final MeshEngine _engine = sl<MeshEngine>();
+  final EncryptionService _encryptionService = sl<EncryptionService>();
+  final StorageService _storageService = sl<StorageService>();
 
-  final AlertService _alertService = AlertService();
+  MeshStatus _status = MeshStatus.initializing;
+  MeshStatus get status => _status;
 
   static const double centerLat = 17.9712;
   static const double centerLon = -76.7928;
 
-  final List<MeshNode> _nodes = [
-    MeshNode(
-      id: 'Node #01',
-      distanceMeters: 100,
-      angleDegrees: 45,
-      isDirect: true,
-      hops: 1,
-      latitude: centerLat + 0.0006,
-      longitude: centerLon + 0.0006,
-      resources: ['WATER', 'TOOLS'],
-    ),
-    MeshNode(
-      id: 'Node #02',
-      distanceMeters: 350,
-      angleDegrees: 120,
-      isDirect: true,
-      hops: 1,
-      latitude: centerLat - 0.0015,
-      longitude: centerLon + 0.0025,
-      resources: ['FIRST AID', 'POWER'],
-    ),
-    MeshNode(
-      id: 'Node #03',
-      distanceMeters: 180,
-      angleDegrees: 210,
-      isDirect: true,
-      hops: 1,
-      latitude: centerLat - 0.0012,
-      longitude: centerLon - 0.0008,
-      resources: ['WATER', 'SHELTER'],
-    ),
-    MeshNode(
-      id: 'Node #07',
-      distanceMeters: 520,
-      angleDegrees: 300,
-      isDirect: false,
-      hops: 2,
-      latitude: centerLat + 0.0025,
-      longitude: centerLon - 0.0040,
-      relayNodeId: 'Node #02',
-      resources: ['TOOLS'],
-    ),
-    MeshNode(
-      id: 'Node #09',
-      distanceMeters: 800,
-      angleDegrees: 160,
-      isDirect: false,
-      hops: 2,
-      latitude: centerLat - 0.0065,
-      longitude: centerLon + 0.0025,
-      relayNodeId: 'Node #03',
-      resources: ['POWER'],
-    ),
-    MeshNode(
-      id: 'Node #04',
-      distanceMeters: 1100,
-      angleDegrees: 15,
-      isDirect: false,
-      hops: 3,
-      latitude: centerLat + 0.0090,
-      longitude: centerLon + 0.0025,
-      relayNodeId: 'Node #07',
-      resources: ['FIRST AID'],
-    ),
-  ];
+  List<MeshNode> _discoveredNodes = [];
+  final StreamController<MeshPacket> _messageStream = StreamController<MeshPacket>.broadcast();
+  Stream<MeshPacket> get incomingMessages => _messageStream.stream;
 
-  Stream<List<MeshNode>> get nearbyNodesStream async* {
-    yield _nodes;
+  MeshService() {
+    _initEngine();
   }
 
-  List<MeshNode> get currentNodes => _nodes;
+  void _initEngine() async {
+    FlutterBluePlus.adapterState.listen((state) {
+      if (state == BluetoothAdapterState.on) {
+        if (_status != MeshStatus.error) {
+          _status = MeshStatus.scanning;
+        }
+      } else {
+        _status = MeshStatus.bluetoothOff;
+      }
+      notifyListeners();
+    });
 
-  List<BroadcastMessage> getRecentBroadcasts() {
-    final now = DateTime.now();
-    return [
-      BroadcastMessage(
-        nodeId: 'Node #01',
-        content: 'Water distribution active at Sector 4.',
-        timestamp: now.subtract(const Duration(minutes: 12)),
-        signalStrength: -72,
-      ),
-      BroadcastMessage(
-        nodeId: 'Node #03',
-        content: 'Fallen tree blocking Pine St. Passage clear on foot.',
-        timestamp: now.subtract(const Duration(minutes: 45)),
-        signalStrength: -84,
-        isUrgent: true,
-      ),
-    ];
+    try {
+      await _engine.start();
+    } catch (e) {
+      if (Platform.isAndroid) {
+        _status = MeshStatus.error;
+      } else {
+        _status = MeshStatus.scanning;
+      }
+      notifyListeners();
+    }
+    
+    _engine.discoveredNodes.listen((nodes) {
+      _discoveredNodes = nodes;
+      notifyListeners();
+    });
+
+    _engine.inboundPackets.listen((packet) async {
+      final myProfile = await _storageService.getProfile();
+      final myName = myProfile['name'] ?? 'Unknown';
+
+      // Accept if for me, for all, or generic TARGET tag
+      if (packet.recipientId == myName || packet.recipientId == 'ALL' || packet.recipientId == 'TARGET') {
+        _processInboundPacket(packet);
+      }
+    });
   }
 
-  List<VolunteerRequest> getActiveRequests() {
-    final now = DateTime.now();
-    return [
-      VolunteerRequest(
-        nodeId: 'Node #03',
-        type: 'MEDICAL',
-        distance: '180m',
-        message: 'Requires insulin storage help. Power failing.',
-        urgency: 'HIGH',
-        timestamp: now.subtract(const Duration(minutes: 5)),
-      ),
-      VolunteerRequest(
-        nodeId: 'Node #07',
-        type: 'SHELTER',
-        distance: '520m',
-        message: '3 people needing temporary shelter from rain.',
-        urgency: 'MEDIUM',
-        timestamp: now.subtract(const Duration(minutes: 12)),
-      ),
-      VolunteerRequest(
-        nodeId: 'Node #09',
-        type: 'UTILITY',
-        distance: '800m',
-        message: 'Downed power line across driveway.',
-        urgency: 'LOW',
-        timestamp: now.subtract(const Duration(minutes: 25)),
-      ),
-    ];
+  void _processInboundPacket(MeshPacket packet) async {
+    if (packet.type == 'CHAT') {
+      _messageStream.add(packet);
+    } else if (packet.type == 'SOS') {
+      _alertService.triggerSOSAlert({
+        'nodeId': packet.senderId,
+        'category': 'MESH BROADCAST',
+        'message': await _encryptionService.decryptMessage(packet.payload),
+        'timestamp': DateTime.now().toIso8601String(),
+      });
+    }
   }
+
+  Future<void> sendChatMessage(String targetRemoteId, String text) async {
+    // Encrypt for the specific name, but deliver to the physical ID
+    final nodes = currentNodes;
+    final targetNode = nodes.firstWhere((n) => n.remoteId == targetRemoteId);
+    
+    final ciphertext = await _encryptionService.encryptMessage(text, nodeId: targetNode.id);
+    await _engine.broadcastPacket(targetRemoteId, ciphertext, 'CHAT');
+  }
+
+  List<MeshNode> get currentNodes => _discoveredNodes;
+
+  List<BroadcastMessage> getRecentBroadcasts() => [];
+  List<VolunteerRequest> getActiveRequests() => [];
 
   List<MeshNode> searchResources(String query) {
     if (query.isEmpty) return [];
-    return _nodes.where((node) {
+    return currentNodes.where((node) {
       return node.resources.any((r) => r.contains(query.toUpperCase()));
     }).toList();
   }
