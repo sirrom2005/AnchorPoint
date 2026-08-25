@@ -265,84 +265,114 @@ class _MeshRadarDashboardScreenState extends State<MeshRadarDashboardScreen>
   Widget _buildActionButtons(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.all(16.0),
-      child: Row(
-        children: [
-          Expanded(
-            child: ElevatedButton.icon(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFFFF3344),
-                foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(vertical: 14),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-              ),
-              onPressed: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (context) => const SOSTriageScreen()),
-                );
-              },
-              icon: const Icon(Icons.warning_amber_rounded, color: Colors.white),
-              label: const Text('BROADCAST SOS', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: ElevatedButton.icon(
+      child: Consumer<MeshService>(
+        builder: (context, meshService, child) {
+          if (meshService.isSOSActive) {
+            return ElevatedButton.icon(
               style: ElevatedButton.styleFrom(
                 backgroundColor: const Color(0xFF00E676),
                 foregroundColor: Colors.black,
-                padding: const EdgeInsets.symmetric(vertical: 14),
+                minimumSize: const Size(double.infinity, 54),
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
               ),
-              onPressed: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (context) => const OfferHelpScreen()),
-                );
-              },
-              icon: const Icon(Icons.handshake_outlined, color: Colors.black),
-              label: const Text('OFFER HELP', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-            ),
-          ),
-        ],
+              onPressed: () => meshService.resolveSOS(),
+              icon: const Icon(Icons.check_circle_outline),
+              label: const Text('MARK SOS AS RESOLVED', style: TextStyle(fontWeight: FontWeight.bold)),
+            );
+          }
+
+          return Row(
+            children: [
+              Expanded(
+                child: ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFFFF3344),
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                  onPressed: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (context) => const SOSTriageScreen()),
+                    );
+                  },
+                  icon: const Icon(Icons.warning_amber_rounded, color: Colors.white),
+                  label: const Text('BROADCAST SOS', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF00E676),
+                    foregroundColor: Colors.black,
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                  onPressed: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (context) => const OfferHelpScreen()),
+                    );
+                  },
+                  icon: const Icon(Icons.handshake_outlined, color: Colors.black),
+                  label: const Text('OFFER HELP', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                ),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
 
   Widget _buildRecentBroadcastsDrawer() {
-    final broadcasts = sl<MeshService>().getRecentBroadcasts();
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: _emergencyMode ? Colors.black : const Color(0xFF121820),
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
-        border: _emergencyMode ? const Border(top: BorderSide(color: Colors.white12)) : null,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+    return Consumer<MeshService>(
+      builder: (context, meshService, child) {
+        final broadcasts = meshService.getRecentBroadcasts();
+        final now = DateTime.now();
+        
+        return Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: _emergencyMode ? Colors.black : const Color(0xFF121820),
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
+            border: _emergencyMode ? const Border(top: BorderSide(color: Colors.white12)) : null,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text('RECENT LOCAL BROADCASTS (Within 500m)',
-                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.grey)),
-              TextButton(
-                onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (context) => const BroadcastLogsScreen())),
-                child: const Text('VIEW ALL', style: TextStyle(fontSize: 10, color: Color(0xFF00E676))),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text('RECENT LOCAL BROADCASTS (Within 500m)',
+                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.grey)),
+                  TextButton(
+                    onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (context) => const BroadcastLogsScreen())),
+                    child: const Text('VIEW ALL', style: TextStyle(fontSize: 10, color: Color(0xFF00E676))),
+                  ),
+                ],
               ),
+              const SizedBox(height: 8),
+              if (broadcasts.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 8),
+                  child: Text('No recent broadcasts detected.', style: TextStyle(fontSize: 12, color: Colors.grey)),
+                )
+              else
+                ...broadcasts.take(2).map((b) => Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Text(
+                    '• ${DateFormat('h:mm a').format(b['timestamp'])} | ${b['nodeId']}: "${b['content']}"',
+                    style: const TextStyle(fontSize: 13, color: Colors.white70),
+                  ),
+                )),
             ],
           ),
-          const SizedBox(height: 8),
-          ...broadcasts.take(2).map((b) => Padding(
-            padding: const EdgeInsets.only(bottom: 4),
-            child: Text(
-              '• ${DateFormat('h:mm a').format(b.timestamp)} | ${b.nodeId}: "${b.content}"',
-              style: const TextStyle(fontSize: 13, color: Colors.white70),
-            ),
-          )),
-        ],
-      ),
+        );
+      },
     );
   }
 }

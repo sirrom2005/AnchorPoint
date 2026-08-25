@@ -3,6 +3,7 @@ import 'package:intl/intl.dart';
 import 'add_resource_screen.dart';
 import 'services/storage_service.dart';
 import 'services/mesh_service.dart';
+import 'services/service_locator.dart';
 
 class OfferHelpScreen extends StatefulWidget {
   const OfferHelpScreen({super.key});
@@ -12,11 +13,11 @@ class OfferHelpScreen extends StatefulWidget {
 }
 
 class _OfferHelpScreenState extends State<OfferHelpScreen> {
-  final StorageService _storageService = StorageService();
-  final MeshService _meshService = MeshService();
+  final StorageService _storageService = sl<StorageService>();
+  final MeshService _meshService = sl<MeshService>();
   bool _isAvailable = true;
 
-  late final List<VolunteerRequest> _activeRequests;
+  List<Map<String, dynamic>> _activeRequests = [];
 
   @override
   void initState() {
@@ -89,14 +90,16 @@ class _OfferHelpScreenState extends State<OfferHelpScreen> {
             ),
           ),
           Expanded(
-            child: ListView.builder(
-              itemCount: _activeRequests.length,
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              itemBuilder: (context, index) {
-                final request = _activeRequests[index];
-                return _buildRequestCard(request);
-              },
-            ),
+            child: _activeRequests.isEmpty 
+              ? const Center(child: Text('No active help requests nearby.', style: TextStyle(color: Colors.grey)))
+              : ListView.builder(
+                itemCount: _activeRequests.length,
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                itemBuilder: (context, index) {
+                  final request = _activeRequests[index];
+                  return _buildRequestCard(request);
+                },
+              ),
           ),
           _buildPostHelpButton(),
         ],
@@ -104,10 +107,10 @@ class _OfferHelpScreenState extends State<OfferHelpScreen> {
     );
   }
 
-  Widget _buildRequestCard(VolunteerRequest request) {
+  Widget _buildRequestCard(Map<String, dynamic> request) {
     Color urgencyColor = Colors.green;
-    if (request.urgency == 'HIGH') urgencyColor = const Color(0xFFFF3344);
-    if (request.urgency == 'MEDIUM') urgencyColor = Colors.orange;
+    if (request['urgency'] == 'HIGH') urgencyColor = const Color(0xFFFF3344);
+    if (request['urgency'] == 'MEDIUM') urgencyColor = Colors.orange;
 
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
@@ -125,18 +128,18 @@ class _OfferHelpScreenState extends State<OfferHelpScreen> {
             children: [
               Expanded(
                 child: Text(
-                  '${request.type} • ${request.nodeId}',
+                  '${request['type']} • ${request['nodeId']}',
                   style: TextStyle(color: urgencyColor, fontWeight: FontWeight.bold, fontSize: 11),
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
               const SizedBox(width: 8),
-              Text(DateFormat('h:mm a').format(request.timestamp), style: const TextStyle(color: Colors.grey, fontSize: 10)),
+              Text(DateFormat('h:mm a').format(request['timestamp'] as DateTime), style: const TextStyle(color: Colors.grey, fontSize: 10)),
             ],
           ),
           const SizedBox(height: 8),
           Text(
-            request.message,
+            request['message'],
             style: const TextStyle(fontSize: 13, color: Colors.white70),
           ),
           const SizedBox(height: 12),
@@ -144,7 +147,7 @@ class _OfferHelpScreenState extends State<OfferHelpScreen> {
             children: [
               const Icon(Icons.location_on_outlined, size: 14, color: Colors.grey),
               const SizedBox(width: 4),
-              Text(request.distance, style: const TextStyle(color: Colors.grey, fontSize: 12)),
+              Text(request['distance'], style: const TextStyle(color: Colors.grey, fontSize: 12)),
               const Spacer(),
               SizedBox(
                 height: 32,
