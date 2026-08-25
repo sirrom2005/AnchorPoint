@@ -1,0 +1,9 @@
+{
+  "name": "AnchorPoint (Flutter)",
+  "user": "ubuntu",
+  "build": {
+    "dockerfile": "Dockerfile",
+    "context": "."
+  },
+  "install": "cd anchorpoint && flutter pub get"
+}
