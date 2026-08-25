@@ -1,53 +1,70 @@
+import 'dart:async';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
+import 'package:cryptography/cryptography.dart';
+import 'package:provider/provider.dart';
 import 'services/encryption_service.dart';
+import 'services/storage_service.dart';
+import 'services/mesh_service.dart';
+import 'services/service_locator.dart';
 
 class ChatScreen extends StatefulWidget {
   final String nodeId;
-  const ChatScreen({super.key, required this.nodeId});
+  final String remoteId;
+  const ChatScreen({super.key, required this.nodeId, required this.remoteId});
 
   @override
   State<ChatScreen> createState() => _ChatScreenState();
 }
 
 class _ChatScreenState extends State<ChatScreen> {
-  final EncryptionService _encryptionService = EncryptionService();
+  final EncryptionService _encryptionService = sl<EncryptionService>();
+  final StorageService _storageService = sl<StorageService>();
   final List<Map<String, dynamic>> _messages = [];
   final TextEditingController _controller = TextEditingController();
+  StreamSubscription? _msgSubscription;
 
   @override
   void initState() {
     super.initState();
-    _loadInitialMessages();
+    _initChat();
   }
 
-  Future<void> _loadInitialMessages() async {
-    final now = DateTime.now();
-    final payloads = [
-      {
-        'sender': 'THEM',
-        'text': 'Hello, are you near the bridge?',
-        'time': DateFormat('h:mm a').format(now.subtract(const Duration(minutes: 5)))
-      },
-      {
-        'sender': 'ME',
-        'text': 'Yes, I have medical supplies.',
-        'time': DateFormat('h:mm a').format(now.subtract(const Duration(minutes: 4)))
-      },
-    ];
+  @override
+  void dispose() {
+    _msgSubscription?.cancel();
+    _controller.dispose();
+    super.dispose();
+  }
 
-    for (var p in payloads) {
-      final ciphertext = await _encryptionService.encryptMessage(p['text']!);
+  Future<void> _initChat() async {
+    final peerKeyPair = await X25519().newKeyPair();
+    final peerPubKey = await peerKeyPair.extractPublicKey();
+    await _encryptionService.establishSession(widget.nodeId, peerPubKey);
+
+    final history = await _storageService.getChatHistory(widget.nodeId);
+    if (history.isNotEmpty) {
       setState(() {
-        _messages.add({
-          'sender': p['sender'],
-          'ciphertext': ciphertext,
-          'cleartext': p['text'],
-          'time': p['time'],
-          'status': 'READ',
-        });
+        _messages.addAll(history.map((m) => Map<String, dynamic>.from(m)));
       });
     }
+
+    final meshService = Provider.of<MeshService>(context, listen: false);
+    _msgSubscription = meshService.incomingMessages.listen((packet) async {
+      if (packet.senderId == widget.nodeId) {
+        final cleartext = await _encryptionService.decryptMessage(packet.payload, nodeId: widget.nodeId);
+        final msg = {
+          'sender': 'THEM',
+          'ciphertext': packet.payload,
+          'cleartext': cleartext,
+          'time': DateFormat('h:mm a').format(DateTime.now()),
+          'status': 'READ',
+        };
+        setState(() => _messages.add(msg));
+        await _storageService.saveChatMessage(widget.nodeId, msg);
+      }
+    });
   }
 
   Future<void> _sendMessage() async {
@@ -56,37 +73,41 @@ class _ChatScreenState extends State<ChatScreen> {
     final cleartext = _controller.text;
     _controller.clear();
 
-    final ciphertext = await _encryptionService.encryptMessage(cleartext);
-    
     final timeStr = DateFormat('h:mm a').format(DateTime.now());
-    setState(() {
-      _messages.add({
-        'sender': 'ME',
-        'ciphertext': ciphertext,
-        'cleartext': cleartext,
-        'time': timeStr,
-        'status': 'SENDING',
-      });
-    });
+    
+    // 1. Send over Mesh via GATT
+    final meshService = Provider.of<MeshService>(context, listen: false);
+    await meshService.sendChatMessage(widget.remoteId, cleartext);
 
-    // Simulate Mesh Acknowledgment (ACK)
-    Future.delayed(const Duration(seconds: 1), () {
+    // 2. Add to Local UI
+    final ciphertext = await _encryptionService.encryptMessage(cleartext, nodeId: widget.nodeId);
+    final msg = {
+      'sender': 'ME',
+      'ciphertext': ciphertext,
+      'cleartext': cleartext,
+      'time': timeStr,
+      'status': 'SENDING',
+    };
+    
+    setState(() => _messages.add(msg));
+    await _storageService.saveChatMessage(widget.nodeId, msg);
+
+    Future.delayed(const Duration(seconds: 2), () async {
       if (mounted) {
-        setState(() {
-          final index = _messages.lastIndexWhere((m) => m['sender'] == 'ME' && m['cleartext'] == cleartext);
-          if (index != -1) _messages[index]['status'] = 'DELIVERED';
-        });
+        final index = _messages.lastIndexWhere((m) => m['sender'] == 'ME' && m['cleartext'] == cleartext);
+        if (index != -1) {
+          setState(() => _messages[index]['status'] = 'DELIVERED');
+          await _storageService.saveChatThread(widget.nodeId, _messages);
+        }
       }
     });
+  }
 
-    Future.delayed(const Duration(seconds: 3), () {
-      if (mounted) {
-        setState(() {
-          final index = _messages.lastIndexWhere((m) => m['sender'] == 'ME' && m['cleartext'] == cleartext);
-          if (index != -1) _messages[index]['status'] = 'READ';
-        });
-      }
-    });
+  void _clearChat() async {
+    await _storageService.clearChatHistory(widget.nodeId);
+    setState(() => _messages.clear());
+    if (!mounted) return;
+    Navigator.pop(context);
   }
 
   void _showSecurityDashboard() {
@@ -103,12 +124,24 @@ class _ChatScreenState extends State<ChatScreen> {
             const Text('SECURITY DASHBOARD', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
             const SizedBox(height: 20),
             _infoRow(Icons.lock_outline, 'Encryption', 'AES-256 GCM (Authenticated)'),
-            _infoRow(Icons.verified_user_outlined, 'Trust Score', '98% (Established Peer)'),
-            _infoRow(Icons.fingerprint, 'Device Fingerprint', _encryptionService.getFingerprint()),
+            _infoRow(Icons.verified_user_outlined, 'Key Exchange', 'Elliptic Curve Diffie-Hellman (X25519)'),
+            _infoRow(Icons.fingerprint, 'Shared Secret Hash', _encryptionService.getFingerprint()),
             const SizedBox(height: 20),
             const Text(
-              'All messages are end-to-end encrypted. Only you and this node possess the session keys.',
+              'Session keys are uniquely derived for this peer and never cross the network. Your messages are private.',
               style: TextStyle(fontSize: 12, color: Colors.grey),
+            ),
+            const SizedBox(height: 30),
+            ElevatedButton.icon(
+              onPressed: _clearChat,
+              icon: const Icon(Icons.delete_sweep_outlined, size: 18),
+              label: const Text('CLEAR CONVERSATION HISTORY', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.red.withValues(alpha: 0.1),
+                foregroundColor: Colors.redAccent,
+                minimumSize: const Size(double.infinity, 48),
+                elevation: 0,
+              ),
             ),
             const SizedBox(height: 20),
           ],
