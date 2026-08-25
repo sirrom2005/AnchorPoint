@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:vibration/vibration.dart';
 
@@ -13,12 +14,19 @@ class AlertService {
 
   Stream<Map<String, dynamic>> get sosAlerts => _sosAlertController.stream;
 
-  void triggerSOSAlert(Map<String, dynamic> sosData) async {
+  void triggerSOSAlert(Map<String, dynamic> sosData, {bool silent = false}) async {
     // 1. Log the alert
-    print('🚨 INBOUND SOS ALERT: ${sosData['nodeId']}');
+    debugPrint('🚨 SOS ALERT: ${sosData['nodeId']}');
 
-    // 2. Trigger UI overlay
-    _sosAlertController.add(sosData);
+    // 2. Filter out self-broadcasts from the global UI stream
+    if (sosData['nodeId'] != 'YOU') {
+      _sosAlertController.add(sosData);
+    }
+
+    if (silent || sosData['nodeId'] == 'YOU') {
+      debugPrint('AlertService: Silencing local haptics/audio for SOS.');
+      return;
+    }
 
     // 3. Vibration pattern (SOS in Morse: ... --- ...)
     if (await Vibration.hasVibrator() ?? false) {
@@ -29,12 +37,10 @@ class AlertService {
     }
 
     // 4. Audio Alert (Mock siren)
-    // Note: In a real app, you'd bundle a siren.mp3 in assets.
-    // For now, we'll just use a system beep if available or silent mock.
     try {
       await _audioPlayer.play(AssetSource('siren.mp3'), volume: 1.0);
     } catch (e) {
-      print('Audio playback failed (missing asset): $e');
+      debugPrint('Audio playback failed (missing asset): $e');
     }
   }
 
