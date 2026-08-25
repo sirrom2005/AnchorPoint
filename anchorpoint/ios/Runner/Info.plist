@@ -45,5 +45,19 @@
 	<true/>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Anchor Point needs location access to plot mesh nodes on the map and coordinate rescue efforts.</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>Anchor Point needs location access in the background to maintain mesh connectivity and emergency alerts.</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Anchor Point uses Bluetooth to build a peer-to-peer mesh network without cellular service.</string>
+	<key>NSBluetoothPeripheralUsageDescription</key>
+	<string>Anchor Point uses Bluetooth to build a peer-to-peer mesh network without cellular service.</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>bluetooth-central</string>
+		<string>bluetooth-peripheral</string>
+		<string>location</string>
+	</array>
 </dict>
 </plist>
