@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'services/storage_service.dart';
 import 'services/telemetry_service.dart';
+import 'services/mesh_service.dart';
+import 'services/service_locator.dart';
 
 class SOSTriageScreen extends StatefulWidget {
   const SOSTriageScreen({super.key});
@@ -10,8 +12,7 @@ class SOSTriageScreen extends StatefulWidget {
 }
 
 class _SOSTriageScreenState extends State<SOSTriageScreen> {
-  final StorageService _storageService = StorageService();
-  final TelemetryService _telemetryService = TelemetryService();
+  final StorageService _storageService = sl<StorageService>();
   
   String _selectedCategory = 'MEDICAL';
   int _headcount = 1;
@@ -26,7 +27,7 @@ class _SOSTriageScreenState extends State<SOSTriageScreen> {
   @override
   void initState() {
     super.initState();
-    _telemetryService.telemetryStream.first.then((data) {
+    sl<TelemetryService>().telemetryStream.first.then((data) {
       if (mounted) setState(() => _currentTelemetry = data);
     });
   }
@@ -129,11 +130,15 @@ class _SOSTriageScreenState extends State<SOSTriageScreen> {
             TextField(
               controller: _notesController,
               maxLines: 2,
+              maxLength: 120,
+              style: const TextStyle(fontSize: 13),
               decoration: InputDecoration(
                 hintText: 'Additional notes (e.g., Insulin storage failing)...',
+                hintStyle: const TextStyle(fontSize: 12),
                 filled: true,
                 fillColor: const Color(0xFF121820),
                 border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                counterStyle: const TextStyle(fontSize: 9, color: Colors.grey),
               ),
             ),
             const SizedBox(height: 30),
@@ -227,28 +232,25 @@ class _SOSTriageScreenState extends State<SOSTriageScreen> {
       'latitude': _currentTelemetry?.latitude,
       'longitude': _currentTelemetry?.longitude,
     };
+    
     await _storageService.saveSOSRequest(sosRequest);
+    await sl<MeshService>().broadcastSOS(sosRequest);
 
     if (!mounted) return;
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (context) => AlertDialog(
-        backgroundColor: const Color(0xFF121820),
-        title: const Text('🚨 SOS BROADCAST ACTIVE', style: TextStyle(color: Color(0xFFFF3344))),
-        content: Text(
-          'Emergency signal ($_selectedCategory) relayed to all nearby mesh nodes.\n\nHeadcount: $_headcount\nDependencies flagged: ${_requiresOxygen || _requiresInfantFormula ? "Yes" : "None"}',
+    
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('SOS BROADCAST SENT: $_selectedCategory'),
+        backgroundColor: const Color(0xFFFF3344),
+        duration: const Duration(seconds: 4),
+        action: SnackBarAction(
+          label: 'OK',
+          textColor: Colors.white,
+          onPressed: () {},
         ),
-        actions: [
-          TextButton(
-            onPressed: () {
-              Navigator.pop(context);
-              Navigator.pop(context);
-            },
-            child: const Text('OK', style: TextStyle(color: Colors.white)),
-          ),
-        ],
       ),
     );
+
+    Navigator.pop(context);
   }
 }

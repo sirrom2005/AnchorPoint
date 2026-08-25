@@ -11,6 +11,7 @@ class StorageService {
   static const String _txPowerKey = 'tx_power';
   static const String _profileNameKey = 'user_name';
   static const String _profileRoleKey = 'user_role';
+  static const String _broadcastFile = 'mesh_broadcasts.json';
   static const String _sosFile = 'sos_history.json';
   static const String _resourcesFile = 'posted_resources.json';
   static const String _chatFile = 'chat_history.json';
@@ -81,6 +82,33 @@ class StorageService {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_profileNameKey, name);
     await prefs.setString(_profileRoleKey, role);
+  }
+
+  // Mesh Broadcasts (Store for 24h)
+  Future<void> saveMeshBroadcast(Map<String, dynamic> packet) async {
+    final broadcasts = await _loadList(_broadcastFile);
+    // Add unique ID if not present
+    final id = packet['id'] ?? DateTime.now().millisecondsSinceEpoch.toString();
+    broadcasts.add({
+      ...packet,
+      'id': id,
+      'stored_at': DateTime.now().toIso8601String(),
+    });
+    await _saveList(_broadcastFile, broadcasts);
+  }
+
+  Future<List<dynamic>> getMeshBroadcasts() async {
+    final broadcasts = await _loadList(_broadcastFile);
+    final now = DateTime.now();
+    final valid = broadcasts.where((b) {
+      final storedAt = DateTime.tryParse(b['stored_at'] ?? '') ?? now;
+      return now.difference(storedAt).inHours < 24;
+    }).toList();
+    
+    if (valid.length != broadcasts.length) {
+      await _saveList(_broadcastFile, valid);
+    }
+    return valid;
   }
 
   // Generic List Storage

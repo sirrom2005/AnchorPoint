@@ -5,50 +5,14 @@ import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import '../mesh_node.dart';
 import 'alert_service.dart';
 import 'mesh_engine.dart';
-import 'encryption_service.dart';
 import 'storage_service.dart';
 import 'service_locator.dart';
 
 enum MeshStatus { initializing, scanning, error, bluetoothOff }
 
-class BroadcastMessage {
-  final String nodeId;
-  final String content;
-  final DateTime timestamp;
-  final double signalStrength;
-  final bool isUrgent;
-
-  BroadcastMessage({
-    required this.nodeId,
-    required this.content,
-    required this.timestamp,
-    required this.signalStrength,
-    this.isUrgent = false,
-  });
-}
-
-class VolunteerRequest {
-  final String nodeId;
-  final String type;
-  final String distance;
-  final String message;
-  final String urgency;
-  final DateTime timestamp;
-
-  VolunteerRequest({
-    required this.nodeId,
-    required this.type,
-    required this.distance,
-    required this.message,
-    required this.urgency,
-    required this.timestamp,
-  });
-}
-
 class MeshService with ChangeNotifier {
   final AlertService _alertService = sl<AlertService>();
   final MeshEngine _engine = sl<MeshEngine>();
-  final EncryptionService _encryptionService = sl<EncryptionService>();
   final StorageService _storageService = sl<StorageService>();
 
   MeshStatus _status = MeshStatus.initializing;
@@ -58,6 +22,10 @@ class MeshService with ChangeNotifier {
   static const double centerLon = -76.7928;
 
   List<MeshNode> _discoveredNodes = [];
+  final List<Map<String, dynamic>> _recentBroadcasts = [];
+  bool _isSOSActive = false;
+  bool get isSOSActive => _isSOSActive;
+
   final StreamController<MeshPacket> _messageStream = StreamController<MeshPacket>.broadcast();
   Stream<MeshPacket> get incomingMessages => _messageStream.stream;
 
@@ -68,9 +36,7 @@ class MeshService with ChangeNotifier {
   void _initEngine() async {
     FlutterBluePlus.adapterState.listen((state) {
       if (state == BluetoothAdapterState.on) {
-        if (_status != MeshStatus.error) {
-          _status = MeshStatus.scanning;
-        }
+        if (_status != MeshStatus.error) _status = MeshStatus.scanning;
       } else {
         _status = MeshStatus.bluetoothOff;
       }
@@ -93,43 +59,97 @@ class MeshService with ChangeNotifier {
       notifyListeners();
     });
 
-    _engine.inboundPackets.listen((packet) async {
-      final myProfile = await _storageService.getProfile();
-      final myName = myProfile['name'] ?? 'Unknown';
-
-      // Accept if for me, for all, or generic TARGET tag
-      if (packet.recipientId == myName || packet.recipientId == 'ALL' || packet.recipientId == 'TARGET') {
-        _processInboundPacket(packet);
-      }
+    _engine.inboundPackets.listen((packet) {
+      _processInboundPacket(packet);
     });
   }
 
   void _processInboundPacket(MeshPacket packet) async {
-    if (packet.type == 'CHAT') {
+    final myProfile = await _storageService.getProfile();
+    final myName = myProfile['name'] ?? 'Unknown';
+
+    // Ignore packets from self
+    if (packet.senderId == myName) return;
+
+    debugPrint('MeshService: Processing ${packet.type} from ${packet.senderId}');
+    
+    if (packet.type == 'CHAT' || packet.type == 'ACK') {
       _messageStream.add(packet);
     } else if (packet.type == 'SOS') {
-      _alertService.triggerSOSAlert({
-        'nodeId': packet.senderId,
-        'category': 'MESH BROADCAST',
-        'message': await _encryptionService.decryptMessage(packet.payload),
-        'timestamp': DateTime.now().toIso8601String(),
-      });
+      final existing = _recentBroadcasts.any((b) => 
+        b['nodeId'] == packet.senderId && 
+        b['content'] == packet.payload);
+      
+      if (!existing) {
+        final data = {
+          'nodeId': packet.senderId,
+          'category': 'MESH SOS',
+          'content': packet.payload,
+          'timestamp': DateTime.now(),
+          'isUrgent': true,
+        };
+        
+        _recentBroadcasts.insert(0, data);
+        notifyListeners();
+
+        _alertService.triggerSOSAlert({
+          'nodeId': packet.senderId,
+          'category': 'MESH SOS',
+          'message': packet.payload,
+          'timestamp': DateTime.now().toIso8601String(),
+        });
+      }
+    } else if (packet.type == 'RESOURCE') {
+      final existing = _recentBroadcasts.any((b) => 
+        b['nodeId'] == packet.senderId && 
+        b['content'] == packet.payload);
+
+      if (!existing) {
+        final data = {
+          'nodeId': packet.senderId,
+          'content': packet.payload,
+          'timestamp': DateTime.now(),
+          'isUrgent': false,
+        };
+        _recentBroadcasts.insert(0, data);
+        notifyListeners();
+      }
     }
   }
 
-  Future<void> sendChatMessage(String targetRemoteId, String text) async {
-    // Encrypt for the specific name, but deliver to the physical ID
-    final nodes = currentNodes;
-    final targetNode = nodes.firstWhere((n) => n.remoteId == targetRemoteId);
-    
-    final ciphertext = await _encryptionService.encryptMessage(text, nodeId: targetNode.id);
-    await _engine.broadcastPacket(targetRemoteId, ciphertext, 'CHAT');
+  Future<bool> sendChatMessage(String targetRemoteId, String targetNodeName, String text) async {
+    return await _engine.sendDirectPacket(targetRemoteId, text, 'CHAT');
+  }
+
+  Future<void> broadcastSOS(Map<String, dynamic> data) async {
+    _isSOSActive = true;
+    notifyListeners();
+
+    _alertService.triggerSOSAlert({
+      'nodeId': 'YOU',
+      'category': data['category'],
+      'message': data['notes'],
+      'timestamp': DateTime.now().toIso8601String(),
+    });
+
+    final payload = '${data['category']}: ${data['notes']}';
+    await _engine.broadcastPacket('ALL', payload, 'SOS');
+  }
+
+  Future<void> resolveSOS() async {
+    _isSOSActive = false;
+    // Note: In 24h store mode, we don't 'unsend', but we stop showing local UI
+    notifyListeners();
+  }
+
+  Future<void> broadcastResource(Map<String, dynamic> data) async {
+    final payload = 'HAS ${data['type']}: ${data['details']}';
+    await _engine.broadcastPacket('ALL', payload, 'RESOURCE');
   }
 
   List<MeshNode> get currentNodes => _discoveredNodes;
-
-  List<BroadcastMessage> getRecentBroadcasts() => [];
-  List<VolunteerRequest> getActiveRequests() => [];
+  List<Map<String, dynamic>> getRecentBroadcasts() => _recentBroadcasts;
+  List<Map<String, dynamic>> getActiveRequests() => [];
 
   List<MeshNode> searchResources(String query) {
     if (query.isEmpty) return [];
@@ -140,10 +160,9 @@ class MeshService with ChangeNotifier {
 
   void simulateInboundSOS() {
     _alertService.triggerSOSAlert({
-      'nodeId': 'Node #07',
+      'nodeId': 'Demo Node',
       'category': 'MEDICAL',
-      'distance': '520m',
-      'message': 'SEVERE BLOOD LOSS - SECTOR 4 BRIDGE',
+      'message': 'SIMULATED EMERGENCY SIGNAL',
       'timestamp': DateTime.now().toIso8601String(),
     });
   }

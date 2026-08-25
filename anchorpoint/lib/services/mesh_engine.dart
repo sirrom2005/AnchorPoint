@@ -2,44 +2,43 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
-import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
-import 'package:flutter_blue_plus/flutter_blue_plus.dart';
-import 'package:flutter_ble_peripheral/flutter_ble_peripheral.dart';
+import 'package:flutter_blue_plus/flutter_blue_plus.dart' as fbp;
+import 'package:ble_peripheral/ble_peripheral.dart';
 import 'package:permission_handler/permission_handler.dart';
 import '../mesh_node.dart';
 import 'storage_service.dart';
 import 'service_locator.dart';
 
 class MeshPacket {
+  final String id; // Unique ID for storage tracking
   final String senderId;
-  final String recipientId;
-  final String payload; // Ciphertext
-  final String type; // 'CHAT' or 'SOS'
+  final String payload;
+  final String type;
   final int sequence;
 
   MeshPacket({
+    String? id,
     required this.senderId,
-    required this.recipientId,
     required this.payload,
     required this.type,
     required this.sequence,
-  });
+  }) : id = id ?? '${senderId}_${DateTime.now().millisecondsSinceEpoch}';
 
   Map<String, dynamic> toJson() => {
+    'id': id,
     's': senderId,
-    'r': recipientId,
     'p': payload,
     't': type,
     'n': sequence,
   };
 
   factory MeshPacket.fromJson(Map<String, dynamic> json) => MeshPacket(
-    senderId: json['s'],
-    recipientId: json['r'],
-    payload: json['p'],
-    type: json['t'],
-    sequence: json['n'],
+    id: json['id'],
+    senderId: json['s'] ?? 'Unknown',
+    payload: json['p'] ?? '',
+    type: json['t'] ?? 'CHAT',
+    sequence: json['n'] ?? 0,
   );
 }
 
@@ -61,10 +60,17 @@ class MeshEngine {
   StreamSubscription? _scanSubscription;
   StreamSubscription? _adapterSubscription;
 
+  // Track: broadcastId -> Set of nodePhysicalIds that received it from US
+  final Map<String, Set<String>> _broadcastDeliveryLog = {};
+
+  // Local cache of recent broadcast IDs for synchronous GATT read requests
+  final List<String> _recentBroadcastIds = [];
+
   static const String meshServiceUuid = '56d95393-277d-411a-85b9-9749176378e0';
+  static const String meshCharacteristicUuid = 'f78ebb0e-110a-4712-9721-e0c210d7a04a';
 
   Future<void> start() async {
-    debugPrint('MeshEngine: Starting hardware engine...');
+    debugPrint('MeshEngine: Starting hardware layer...');
 
     final statuses = await [
       Permission.bluetooth,
@@ -79,54 +85,68 @@ class MeshEngine {
     }
 
     _adapterSubscription?.cancel();
-    _adapterSubscription = FlutterBluePlus.adapterState.listen((state) {
-      if (state == BluetoothAdapterState.on) {
+    _adapterSubscription = fbp.FlutterBluePlus.adapterState.listen((state) {
+      if (state == fbp.BluetoothAdapterState.on) {
         _initHardware();
       }
     });
 
-    if (await FlutterBluePlus.adapterState.first == BluetoothAdapterState.on) {
+    if (await fbp.FlutterBluePlus.adapterState.first == fbp.BluetoothAdapterState.on) {
       _initHardware();
     }
   }
 
   void _initHardware() async {
-    await _startAdvertising();
+    debugPrint('MeshEngine: Initializing GATT Server and Scanner');
+    
+    // Warm up the ID cache
+    final stored = await sl<StorageService>().getMeshBroadcasts();
+    _recentBroadcastIds.clear();
+    _recentBroadcastIds.addAll(stored.take(10).map((b) => b['id'] as String));
+
+    await _setupGattServer();
 
     _scanSubscription?.cancel();
-    _scanSubscription = FlutterBluePlus.scanResults.listen((results) {
-      for (ScanResult r in results) {
-        final name = r.device.platformName;
-        final advName = r.advertisementData.advName;
+    _scanSubscription = fbp.FlutterBluePlus.scanResults.listen((results) {
+      for (fbp.ScanResult r in results) {
         final serviceUuids = r.advertisementData.serviceUuids;
-        final serviceData = r.advertisementData.serviceData[Guid(meshServiceUuid)];
-
-        bool isAnchor = serviceUuids.contains(Guid(meshServiceUuid)) || 
-                       serviceData != null ||
-                       name.toLowerCase().contains('anchor') || 
-                       advName.toLowerCase().contains('anchor');
+        final serviceData = r.advertisementData.serviceData[fbp.Guid(meshServiceUuid)];
+        final manufacturerData = r.advertisementData.manufacturerData;
+        
+        bool isAnchor = serviceUuids.contains(fbp.Guid(meshServiceUuid)) || 
+                       r.device.platformName.toLowerCase().contains('anchor') || 
+                       r.advertisementData.advName.toLowerCase().contains('anchor');
 
         if (isAnchor) {
           _upsertNode(r);
 
-          if (serviceData != null) {
-            _handleInboundData(Uint8List.fromList(serviceData));
+          Uint8List? rawData;
+          if (serviceData != null && serviceData.isNotEmpty) {
+            rawData = Uint8List.fromList(serviceUuids.contains(fbp.Guid(meshServiceUuid)) ? serviceData : []);
+            // Correct logic to get service data for our UUID
+            final dataForUuid = r.advertisementData.serviceData[fbp.Guid(meshServiceUuid)];
+            if (dataForUuid != null) rawData = Uint8List.fromList(dataForUuid);
+          } else if (manufacturerData.isNotEmpty) {
+            rawData = Uint8List.fromList(manufacturerData.values.first);
+          }
+
+          if (rawData != null) {
+            _handleInboundData(rawData, r.device.remoteId.str);
           }
         }
       }
     });
 
     try {
-      await FlutterBluePlus.startScan(
+      await fbp.FlutterBluePlus.startScan(
         timeout: const Duration(seconds: 60),
         androidUsesFineLocation: true,
+        withServices: [fbp.Guid(meshServiceUuid)],
       );
-    } catch (e) {
-      debugPrint('MeshEngine: Scan failed: $e');
-    }
+    } catch (_) {}
 
     _cleanupTimer?.cancel();
-    _cleanupTimer = Timer.periodic(const Duration(seconds: 15), (timer) {
+    _cleanupTimer = Timer.periodic(const Duration(seconds: 20), (timer) {
       final now = DateTime.now();
       bool changed = false;
       _lastSeen.removeWhere((id, timestamp) {
@@ -143,76 +163,193 @@ class MeshEngine {
     });
   }
 
-  Future<void> _startAdvertising({MeshPacket? packet}) async {
-    final profile = await sl<StorageService>().getProfile();
-    final userName = profile['name'] ?? 'Rohan Morris';
-
-    Uint8List? data;
-    if (packet != null) {
-      try {
-        final jsonStr = jsonEncode(packet.toJson());
-        data = Uint8List.fromList(utf8.encode(jsonStr));
-      } catch (e) {
-        debugPrint('MeshEngine: Failed to encode packet: $e');
-      }
-    }
-
-    final AdvertiseData advertiseData = AdvertiseData(
-      serviceUuid: meshServiceUuid,
-      localName: 'Anchor-$userName',
-      serviceData: data,
-    );
-
+  Future<void> _setupGattServer() async {
     try {
-      final peripheral = FlutterBlePeripheral();
-      if (await peripheral.isSupported) {
-        await peripheral.stop();
-        await peripheral.start(advertiseData: advertiseData);
-        debugPrint('MeshEngine: Advertising identity/packet.');
-      }
+      await BlePeripheral.initialize();
+
+      final characteristic = BleCharacteristic(
+        uuid: meshCharacteristicUuid,
+        properties: [
+          CharacteristicProperties.read.index,
+          CharacteristicProperties.write.index,
+          CharacteristicProperties.notify.index,
+        ],
+        permissions: [
+          AttributePermissions.readable.index,
+          AttributePermissions.writeable.index,
+        ],
+      );
+
+      final service = BleService(
+        uuid: meshServiceUuid,
+        primary: true,
+        characteristics: [characteristic],
+      );
+
+      await BlePeripheral.addService(service);
+
+      // PEER STATUS EXCHANGE: Synchronous callback providing the ID index
+      BlePeripheral.setReadRequestCallback((deviceId, charUuid, offset, value) {
+        final jsonStr = jsonEncode(_recentBroadcastIds);
+        debugPrint('MeshEngine: Providing Peer Index (${_recentBroadcastIds.length} IDs)');
+        return ReadRequestResult(value: Uint8List.fromList(utf8.encode(jsonStr)));
+      });
+
+      BlePeripheral.setWriteRequestCallback((deviceId, charUuid, offset, value) {
+        debugPrint('MeshEngine: Inbound GATT Write from $deviceId');
+        final targetChar = meshCharacteristicUuid.replaceAll('-', '').toLowerCase();
+        final currentChar = charUuid.replaceAll('-', '').toLowerCase();
+
+        if (currentChar == targetChar && value != null) {
+          _handleInboundData(value, deviceId);
+          return WriteRequestResult(status: 0);
+        }
+        return WriteRequestResult(status: 1);
+      });
+
+      await _startAdvertising();
     } catch (e) {
-      debugPrint('MeshEngine: Advertising failed: $e');
+      debugPrint('MeshEngine: GATT Setup error: $e');
     }
   }
 
-  void _handleInboundData(Uint8List rawData) {
+  Future<void> _startAdvertising() async {
+    final profile = await sl<StorageService>().getProfile();
+    final userName = profile['name'] ?? 'Unknown';
+
+    try {
+      await BlePeripheral.stopAdvertising();
+      await BlePeripheral.startAdvertising(
+        services: [meshServiceUuid],
+        localName: 'Anchor-$userName',
+      );
+    } catch (_) {}
+  }
+
+  void _handleInboundData(Uint8List rawData, String fromDeviceId) async {
     try {
       final jsonStr = utf8.decode(rawData);
       final packet = MeshPacket.fromJson(jsonDecode(jsonStr));
+      debugPrint('MeshEngine: Received ${packet.type} packet from ${packet.senderId}');
+      
       _packetController.add(packet);
-    } catch (e) {
-      // Identity data
-    }
+
+      if (packet.type == 'SOS' || packet.type == 'RESOURCE') {
+        _broadcastDeliveryLog.putIfAbsent(packet.id, () => {}).add(fromDeviceId);
+        
+        // Update local store and sync ID cache
+        await sl<StorageService>().saveMeshBroadcast(packet.toJson());
+        if (!_recentBroadcastIds.contains(packet.id)) {
+          _recentBroadcastIds.insert(0, packet.id);
+          if (_recentBroadcastIds.length > 10) _recentBroadcastIds.removeLast();
+        }
+      }
+
+      if (packet.type == 'CHAT') {
+        _sendAck(fromDeviceId, packet.sequence);
+      }
+    } catch (_) {}
   }
 
-  Future<void> broadcastPacket(String targetRemoteId, String ciphertext, String type) async {
+  Future<void> _sendAck(String targetDeviceId, int sequence) async {
+    final profile = await sl<StorageService>().getProfile();
+    final senderId = profile['name'] ?? 'Unknown';
+
+    final ackPacket = MeshPacket(
+      senderId: senderId,
+      payload: sequence.toString(),
+      type: 'ACK',
+      sequence: 0,
+    );
+
+    _deliverDirectly(targetDeviceId, ackPacket, isRetry: true);
+  }
+
+  Future<void> broadcastPacket(String targetId, String payload, String type) async {
     final profile = await sl<StorageService>().getProfile();
     final senderId = profile['name'] ?? 'Unknown';
 
     final packet = MeshPacket(
       senderId: senderId,
-      recipientId: 'ALL',
-      payload: ciphertext,
+      payload: payload,
       type: type,
       sequence: _sequenceNumber++,
     );
 
-    await _startAdvertising(packet: packet);
+    await sl<StorageService>().saveMeshBroadcast(packet.toJson());
     
-    Future.delayed(const Duration(seconds: 10), () {
-      _startAdvertising();
-    });
+    // Update local ID cache
+    if (!_recentBroadcastIds.contains(packet.id)) {
+      _recentBroadcastIds.insert(0, packet.id);
+      if (_recentBroadcastIds.length > 10) _recentBroadcastIds.removeLast();
+    }
+
+    final nodes = _activeNodes.values.toList();
+    for (var node in nodes) {
+       _syncWithPeer(node.remoteId);
+    }
   }
 
-  void _upsertNode(ScanResult result) {
+  Future<bool> sendDirectPacket(String targetRemoteId, String payload, String type) async {
+    final profile = await sl<StorageService>().getProfile();
+    final senderId = profile['name'] ?? 'Unknown';
+
+    final packet = MeshPacket(
+      senderId: senderId,
+      payload: payload,
+      type: type,
+      sequence: _sequenceNumber++,
+    );
+
+    return await _deliverDirectly(targetRemoteId, packet);
+  }
+
+  Future<bool> _deliverDirectly(String remoteId, MeshPacket packet, {bool isRetry = false}) async {
+    final rawPacket = Uint8List.fromList(utf8.encode(jsonEncode(packet.toJson())));
+    final device = fbp.BluetoothDevice.fromId(remoteId);
+
+    try {
+      debugPrint('MeshEngine: Connecting to $remoteId...');
+      await device.connect(timeout: const Duration(seconds: 8), autoConnect: false);
+      
+      if (Platform.isAndroid) {
+        try { await device.requestMtu(512); } catch (_) {}
+      }
+
+      final services = await device.discoverServices().timeout(const Duration(seconds: 5));
+      final meshService = services.where((s) => s.uuid == fbp.Guid(meshServiceUuid)).firstOrNull;
+      if (meshService == null) throw Exception('No Mesh Service');
+
+      final meshChar = meshService.characteristics.where((c) => c.uuid == fbp.Guid(meshCharacteristicUuid)).firstOrNull;
+      if (meshChar == null) throw Exception('No Mesh Characteristic');
+
+      await meshChar.write(rawPacket, withoutResponse: false);
+      
+      await Future.delayed(const Duration(milliseconds: 1500));
+      await device.disconnect();
+      return true;
+    } catch (e) {
+      debugPrint('MeshEngine: GATT Error: $e');
+      try { await device.disconnect(); } catch (_) {}
+      
+      if (!isRetry) {
+        await Future.delayed(const Duration(seconds: 2));
+        return _deliverDirectly(remoteId, packet, isRetry: true);
+      }
+      return false;
+    }
+  }
+
+  void _upsertNode(fbp.ScanResult result) {
     final id = result.device.remoteId.str;
+    bool isNew = !_activeNodes.containsKey(id);
     _lastSeen[id] = DateTime.now();
 
     String rawName = result.device.platformName.isNotEmpty 
         ? result.device.platformName 
         : result.advertisementData.advName;
     
-    String cleanName = rawName.replaceAll('Anchor-', '').trim();
+    String cleanName = rawName.replaceAll('Anchor-', '').replaceAll('SOS-', '').trim();
 
     _activeNodes[id] = MeshNode(
       id: cleanName.isNotEmpty ? cleanName : 'Node ${id.substring(0, 4)}',
@@ -227,6 +364,51 @@ class MeshEngine {
     );
 
     _nodeController.add(_activeNodes.values.toList());
+
+    if (isNew) {
+      debugPrint('MeshEngine: New node $id discovered. Checking peer index...');
+      _syncWithPeer(id);
+    }
+  }
+
+  Future<void> _syncWithPeer(String remoteId) async {
+    final device = fbp.BluetoothDevice.fromId(remoteId);
+    
+    try {
+      await device.connect(timeout: const Duration(seconds: 8), autoConnect: false);
+      final services = await device.discoverServices().timeout(const Duration(seconds: 5));
+      final meshService = services.where((s) => s.uuid == fbp.Guid(meshServiceUuid)).firstOrNull;
+      final meshChar = meshService?.characteristics.where((c) => c.uuid == fbp.Guid(meshCharacteristicUuid)).firstOrNull;
+
+      if (meshChar == null) {
+        await device.disconnect();
+        return;
+      }
+
+      // 1. Ask Peer what they have
+      final rawIndex = await meshChar.read().timeout(const Duration(seconds: 3));
+      final peerIds = List<String>.from(jsonDecode(utf8.decode(rawIndex)));
+      debugPrint('MeshEngine: Peer $remoteId already has ${peerIds.length} packets.');
+
+      // 2. Compare with our 24h store
+      final ourBroadcasts = await sl<StorageService>().getMeshBroadcasts();
+      for (var b in ourBroadcasts) {
+        final packet = MeshPacket.fromJson(b);
+        
+        if (!peerIds.contains(packet.id) && !(_broadcastDeliveryLog[packet.id]?.contains(remoteId) ?? false)) {
+          debugPrint('MeshEngine: Peer missing packet ${packet.id}. Synchronizing...');
+          final rawPacket = Uint8List.fromList(utf8.encode(jsonEncode(packet.toJson())));
+          await meshChar.write(rawPacket, withoutResponse: false);
+          _broadcastDeliveryLog.putIfAbsent(packet.id, () => {}).add(remoteId);
+          await Future.delayed(const Duration(milliseconds: 500));
+        }
+      }
+
+      await device.disconnect();
+    } catch (e) {
+      debugPrint('MeshEngine: Sync failed with $remoteId: $e');
+      try { await device.disconnect(); } catch (_) {}
+    }
   }
 
   double _calculateDistance(int rssi) {
@@ -234,8 +416,8 @@ class MeshEngine {
   }
 
   void stop() {
-    FlutterBluePlus.stopScan();
-    FlutterBlePeripheral().stop();
+    fbp.FlutterBluePlus.stopScan();
+    BlePeripheral.stopAdvertising();
     _scanSubscription?.cancel();
     _adapterSubscription?.cancel();
     _cleanupTimer?.cancel();
