@@ -1,5 +1,6 @@
 class MeshNode {
   final String id;
+  final String remoteId; // The physical BLE address or UUID for connection
   final double distanceMeters;
   final double angleDegrees; // Radial angle on radar
   final bool isDirect; // Direct single-hop vs Multi-hop
@@ -11,6 +12,7 @@ class MeshNode {
 
   MeshNode({
     required this.id,
+    required this.remoteId,
     required this.distanceMeters,
     required this.angleDegrees,
     required this.isDirect,
