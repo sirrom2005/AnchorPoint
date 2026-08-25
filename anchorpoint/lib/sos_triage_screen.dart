@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'services/storage_service.dart';
+import 'services/telemetry_service.dart';
 
 class SOSTriageScreen extends StatefulWidget {
   const SOSTriageScreen({super.key});
@@ -8,6 +10,9 @@ class SOSTriageScreen extends StatefulWidget {
 }
 
 class _SOSTriageScreenState extends State<SOSTriageScreen> {
+  final StorageService _storageService = StorageService();
+  final TelemetryService _telemetryService = TelemetryService();
+  
   String _selectedCategory = 'MEDICAL';
   int _headcount = 1;
   bool _requiresOxygen = false;
@@ -16,6 +21,15 @@ class _SOSTriageScreenState extends State<SOSTriageScreen> {
 
   double _dragPosition = 0.0;
   final double _sliderWidth = 280.0;
+  TelemetryData? _currentTelemetry;
+
+  @override
+  void initState() {
+    super.initState();
+    _telemetryService.telemetryStream.first.then((data) {
+      if (mounted) setState(() => _currentTelemetry = data);
+    });
+  }
 
   @override
   void dispose() {
@@ -39,18 +53,18 @@ class _SOSTriageScreenState extends State<SOSTriageScreen> {
             Container(
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
-                color: const Color(0xFFFF3344).withOpacity(0.1),
+                color: const Color(0xFFFF3344).withValues(alpha: 0.1),
                 border: Border.all(color: const Color(0xFFFF3344)),
                 borderRadius: BorderRadius.circular(8),
               ),
-              child: const Row(
+              child: Row(
                 children: [
-                  Icon(Icons.my_location, color: Color(0xFFFF3344)),
-                  SizedBox(width: 10),
+                  const Icon(Icons.my_location, color: Color(0xFFFF3344)),
+                  const SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      'Location: 17.9712° N, 76.7928° W\nGeohash: d71r9 (Accuracy: ~150m)',
-                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                      'Location: ${_currentTelemetry?.latitude.toStringAsFixed(4) ?? "17.9712"}° N, ${_currentTelemetry?.longitude.toStringAsFixed(4) ?? "-76.7928"}° W\nGeohash: ${_currentTelemetry?.geohash ?? "d71r9"} (Accuracy: ~150m)',
+                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
                     ),
                   ),
                 ],
@@ -65,14 +79,14 @@ class _SOSTriageScreenState extends State<SOSTriageScreen> {
               shrinkWrap: true,
               physics: const NeverScrollableScrollPhysics(),
               crossAxisCount: 2,
-              childAspectRatio: 2.2,
+              childAspectRatio: 1.8,
               crossAxisSpacing: 10,
               mainAxisSpacing: 10,
               children: [
-                _buildCategoryCard('MEDICAL', '🚑 Medical Crisis', Colors.red),
-                _buildCategoryCard('RESCUE', '🧗 Trapped / Rescue', Colors.orange),
-                _buildCategoryCard('UTILITY', '🔥 Fire / Utility', Colors.amber),
-                _buildCategoryCard('SHELTER', '⛺ Shelter Needed', Colors.blue),
+                _buildCategoryCard('MEDICAL', '🚑 Medical', Colors.red),
+                _buildCategoryCard('RESCUE', '🧗 Rescue', Colors.orange),
+                _buildCategoryCard('UTILITY', '🔥 Utility', Colors.amber),
+                _buildCategoryCard('SHELTER', '⛺ Shelter', Colors.blue),
               ],
             ),
             const SizedBox(height: 20),
@@ -185,7 +199,7 @@ class _SOSTriageScreenState extends State<SOSTriageScreen> {
       child: Container(
         padding: const EdgeInsets.all(8),
         decoration: BoxDecoration(
-          color: isSelected ? color.withOpacity(0.2) : const Color(0xFF121820),
+          color: isSelected ? color.withValues(alpha: 0.2) : const Color(0xFF121820),
           border: Border.all(color: isSelected ? color : Colors.white12, width: isSelected ? 2 : 1),
           borderRadius: BorderRadius.circular(8),
         ),
@@ -203,7 +217,19 @@ class _SOSTriageScreenState extends State<SOSTriageScreen> {
     );
   }
 
-  void _dispatchSOSAlert() {
+  void _dispatchSOSAlert() async {
+    final sosRequest = {
+      'category': _selectedCategory,
+      'headcount': _headcount,
+      'requiresOxygen': _requiresOxygen,
+      'requiresInfantFormula': _requiresInfantFormula,
+      'notes': _notesController.text,
+      'latitude': _currentTelemetry?.latitude,
+      'longitude': _currentTelemetry?.longitude,
+    };
+    await _storageService.saveSOSRequest(sosRequest);
+
+    if (!mounted) return;
     showDialog(
       context: context,
       barrierDismissible: false,
