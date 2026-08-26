@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:flutter_background_service/flutter_background_service.dart';
@@ -7,31 +9,29 @@ import 'services/alert_service.dart';
 import 'services/telemetry_service.dart';
 import 'services/mesh_service.dart';
 import 'services/service_locator.dart';
-import 'services/storage_service.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  
-  // 1. Initialize Service Locator (DI)
+
   await setupServiceLocator();
-  
-  // 2. Initialize Background Mesh Listener
   await initializeBackgroundService();
-  
+
   runApp(const AnchorPointApp());
 }
 
 Future<void> initializeBackgroundService() async {
   final service = FlutterBackgroundService();
-  
+
   await service.configure(
     androidConfiguration: AndroidConfiguration(
       onStart: onStart,
       autoStart: true,
       isForegroundMode: true,
       notificationChannelId: 'anchorpoint_mesh',
-      initialNotificationTitle: 'AnchorPoint Mesh Active',
-      initialNotificationContent: 'Monitoring nearby SOS signals...',
+      initialNotificationTitle: 'AnchorPoint',
+      // The background isolate does not yet run its own mesh radio, so this
+      // deliberately does not claim to be monitoring for SOS signals.
+      initialNotificationContent: 'Keeping AnchorPoint ready. Open the app to scan the mesh.',
       foregroundServiceNotificationId: 888,
     ),
     iosConfiguration: IosConfiguration(
@@ -44,12 +44,10 @@ Future<void> initializeBackgroundService() async {
 
 @pragma('vm:entry-point')
 void onStart(ServiceInstance service) async {
-  // Use a separate setup for background isolation if needed
-  // For now, keep mesh engine alive
-  print('AnchorPoint Background Mesh Service Started');
-  
-  // Minimal background task: Listen for critical mesh packets
-  // In a real app, you'd re-initialize a headless MeshEngine here
+  // Runs in a separate isolate with no access to the foreground service
+  // locator. A headless MeshEngine would need its own DI setup and BLE
+  // permissions handling; until then this only keeps the process alive.
+  debugPrint('AnchorPoint: background service started');
 }
 
 @pragma('vm:entry-point')
@@ -65,32 +63,42 @@ class AnchorPointApp extends StatefulWidget {
 }
 
 class _AnchorPointAppState extends State<AnchorPointApp> {
-  final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
+  final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
+
+  StreamSubscription<SOSAlert>? _alertSubscription;
+  bool _alertVisible = false;
 
   @override
   void initState() {
     super.initState();
     sl<TelemetryService>().initialize();
-    sl<AlertService>().sosAlerts.listen((sosData) {
-      _showGlobalSOSAlert(sosData);
-    });
+    _alertSubscription = sl<AlertService>().sosAlerts.listen(_showGlobalSOSAlert);
   }
 
-  void _showGlobalSOSAlert(Map<String, dynamic> sosData) {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      final context = navigatorKey.currentContext;
+  @override
+  void dispose() {
+    _alertSubscription?.cancel();
+    super.dispose();
+  }
+
+  void _showGlobalSOSAlert(SOSAlert alert) {
+    // A burst of relayed emergencies must not stack a dialog per packet.
+    if (_alertVisible) return;
+
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      final context = _navigatorKey.currentContext;
       if (context == null) return;
 
-      showGeneralDialog(
+      _alertVisible = true;
+      await showGeneralDialog(
         context: context,
         barrierDismissible: false,
         barrierLabel: 'SOS',
         barrierColor: Colors.black.withValues(alpha: 0.9),
         transitionDuration: const Duration(milliseconds: 300),
-        pageBuilder: (context, anim1, anim2) {
-          return _SOSAlertOverlay(sosData: sosData);
-        },
+        pageBuilder: (context, _, _) => _SOSAlertOverlay(alert: alert),
       );
+      _alertVisible = false;
     });
   }
 
@@ -98,11 +106,11 @@ class _AnchorPointAppState extends State<AnchorPointApp> {
   Widget build(BuildContext context) {
     return MultiProvider(
       providers: [
-        ChangeNotifierProvider(create: (_) => sl<MeshService>()),
-        // Other global state if needed
+        // `.value` because the locator owns this singleton's lifecycle.
+        ChangeNotifierProvider<MeshService>.value(value: sl<MeshService>()),
       ],
       child: MaterialApp(
-        navigatorKey: navigatorKey,
+        navigatorKey: _navigatorKey,
         title: 'AnchorPoint Mesh Network',
         debugShowCheckedModeBanner: false,
         theme: ThemeData.dark().copyWith(
@@ -120,8 +128,8 @@ class _AnchorPointAppState extends State<AnchorPointApp> {
 }
 
 class _SOSAlertOverlay extends StatelessWidget {
-  final Map<String, dynamic> sosData;
-  const _SOSAlertOverlay({required this.sosData});
+  final SOSAlert alert;
+  const _SOSAlertOverlay({required this.alert});
 
   @override
   Widget build(BuildContext context) {
@@ -133,51 +141,62 @@ class _SOSAlertOverlay extends StatelessWidget {
         decoration: BoxDecoration(
           border: Border.all(color: const Color(0xFFFF3344), width: 8),
         ),
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(vertical: 20),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                const Icon(Icons.warning_amber_rounded, size: 100, color: Color(0xFFFF3344)),
-                const SizedBox(height: 20),
-                const Text(
-                  'INBOUND SOS SIGNAL',
-                  style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: Color(0xFFFF3344)),
-                ),
-                const SizedBox(height: 40),
-                Text(
-                  'FROM: ${sosData['nodeId']}',
-                  style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-                ),
-                const SizedBox(height: 10),
-                Text(
-                  'TYPE: ${sosData['category']}',
-                  style: const TextStyle(fontSize: 16, color: Colors.grey),
-                ),
-                const SizedBox(height: 20),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 40),
-                  child: Text(
-                    sosData['message'],
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(fontSize: 16, fontStyle: FontStyle.italic),
+        child: SafeArea(
+          child: Center(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.symmetric(vertical: 20),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const Icon(Icons.warning_amber_rounded, size: 100, color: Color(0xFFFF3344)),
+                  const SizedBox(height: 20),
+                  const Text(
+                    'INBOUND SOS SIGNAL',
+                    style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: Color(0xFFFF3344)),
                   ),
-                ),
-                const SizedBox(height: 60),
-                ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFFFF3344),
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(horizontal: 50, vertical: 15),
+                  const SizedBox(height: 40),
+                  Text(
+                    'FROM: ${alert.senderName}',
+                    style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
                   ),
-                  onPressed: () {
-                    sl<AlertService>().stopAlert();
-                    Navigator.pop(context);
-                  },
-                  child: const Text('ACKNOWLEDGE & STOP ALARM', style: TextStyle(fontWeight: FontWeight.bold)),
-                ),
-              ],
+                  const SizedBox(height: 10),
+                  Text(
+                    'TYPE: ${alert.category}',
+                    style: const TextStyle(fontSize: 16, color: Colors.grey),
+                  ),
+                  if (alert.message.isNotEmpty) ...[
+                    const SizedBox(height: 20),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 40),
+                      child: Text(
+                        alert.message,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(fontSize: 16, fontStyle: FontStyle.italic),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 60),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 24),
+                    child: ElevatedButton(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFFFF3344),
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(horizontal: 40, vertical: 15),
+                      ),
+                      onPressed: () {
+                        sl<AlertService>().stopAlert();
+                        Navigator.pop(context);
+                      },
+                      child: const Text(
+                        'ACKNOWLEDGE & STOP ALARM',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
