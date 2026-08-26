@@ -1,7 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
+import 'package:provider/provider.dart';
+import 'mesh_broadcast.dart';
 import 'services/mesh_service.dart';
-import 'mesh_node.dart';
-import 'node_details_screen.dart';
 
 class SearchScreen extends StatefulWidget {
   const SearchScreen({super.key});
@@ -11,18 +12,22 @@ class SearchScreen extends StatefulWidget {
 }
 
 class _SearchScreenState extends State<SearchScreen> {
-  final MeshService _meshService = MeshService();
   final TextEditingController _controller = TextEditingController();
-  List<MeshNode> _results = [];
+  String _query = '';
 
-  void _onSearch(String query) {
-    setState(() {
-      _results = _meshService.searchResources(query);
-    });
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    // Reads the shared instance from the widget tree. Constructing MeshService
+    // directly here spun up a second mesh stack, duplicating the BLE engine and
+    // its listeners every time this screen opened.
+    final results = context.watch<MeshService>().searchBroadcasts(_query);
+
     return Scaffold(
       appBar: AppBar(
         title: TextField(
@@ -30,53 +35,67 @@ class _SearchScreenState extends State<SearchScreen> {
           autofocus: true,
           style: const TextStyle(color: Colors.white),
           decoration: const InputDecoration(
-            hintText: 'Search Mesh (e.g. Water, Power)...',
+            hintText: 'Search mesh broadcasts (e.g. Water, Power)...',
             border: InputBorder.none,
             hintStyle: TextStyle(color: Colors.grey),
           ),
-          onChanged: _onSearch,
+          onChanged: (value) => setState(() => _query = value),
         ),
       ),
-      body: Column(
-        children: [
-          if (_controller.text.isEmpty)
-            Expanded(
-              child: Center(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(Icons.search, size: 80, color: Colors.white.withValues(alpha: 0.1)),
-                    const SizedBox(height: 16),
-                    const Text('Enter a resource type to search nearby nodes', style: TextStyle(color: Colors.grey)),
-                  ],
-                ),
-              ),
-            )
-          else if (_results.isEmpty)
-            const Expanded(child: Center(child: Text('No nodes found with that resource.')))
-          else
-            Expanded(
-              child: ListView.builder(
-                padding: const EdgeInsets.all(16),
-                itemCount: _results.length,
-                itemBuilder: (context, index) {
-                  final node = _results[index];
-                  return ListTile(
-                    leading: CircleAvatar(
-                      backgroundColor: node.isDirect ? const Color(0xFF00E676).withValues(alpha: 0.2) : Colors.orangeAccent.withValues(alpha: 0.2),
-                      child: Icon(Icons.location_on, color: node.isDirect ? const Color(0xFF00E676) : Colors.orangeAccent),
-                    ),
-                    title: Text(node.id),
-                    subtitle: Text('Distance: ${node.distanceMeters.toInt()}m • Resources: ${node.resources.join(", ")}'),
-                    onTap: () {
-                      Navigator.push(context, MaterialPageRoute(builder: (context) => NodeDetailsScreen(node: node)));
-                    },
-                  );
-                },
-              ),
+      body: _buildBody(results),
+    );
+  }
+
+  Widget _buildBody(List<MeshBroadcast> results) {
+    if (_query.trim().isEmpty) {
+      return Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.search, size: 80, color: Colors.white.withValues(alpha: 0.1)),
+            const SizedBox(height: 16),
+            const Text(
+              'Search resources and emergencies\nheard on the mesh',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: Colors.grey),
             ),
-        ],
-      ),
+          ],
+        ),
+      );
+    }
+
+    if (results.isEmpty) {
+      return const Center(
+        child: Text('Nothing on the mesh matches that yet.',
+            style: TextStyle(color: Colors.grey)),
+      );
+    }
+
+    return ListView.separated(
+      padding: const EdgeInsets.all(16),
+      itemCount: results.length,
+      separatorBuilder: (_, _) => const Divider(color: Colors.white10),
+      itemBuilder: (context, index) {
+        final result = results[index];
+        final accent =
+            result.isUrgent ? const Color(0xFFFF3344) : const Color(0xFF00E676);
+
+        return ListTile(
+          leading: CircleAvatar(
+            backgroundColor: accent.withValues(alpha: 0.2),
+            child: Icon(
+              result.isUrgent ? Icons.warning_amber_rounded : Icons.inventory_2_outlined,
+              color: accent,
+              size: 18,
+            ),
+          ),
+          title: Text(result.content, style: const TextStyle(fontSize: 14)),
+          subtitle: Text(
+            '${result.senderName} • ${DateFormat('h:mm a').format(result.timestamp)}',
+            style: const TextStyle(fontSize: 11, color: Colors.grey),
+          ),
+        );
+      },
     );
   }
 }

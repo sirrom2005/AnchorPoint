@@ -23,11 +23,14 @@ class _SOSTriageScreenState extends State<SOSTriageScreen> {
   double _dragPosition = 0.0;
   final double _sliderWidth = 280.0;
   TelemetryData? _currentTelemetry;
+  bool _isDispatching = false;
 
   @override
   void initState() {
     super.initState();
-    sl<TelemetryService>().telemetryStream.first.then((data) {
+    final telemetry = sl<TelemetryService>();
+    _currentTelemetry = telemetry.latest;
+    telemetry.refresh().then((data) {
       if (mounted) setState(() => _currentTelemetry = data);
     });
   }
@@ -64,7 +67,7 @@ class _SOSTriageScreenState extends State<SOSTriageScreen> {
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      'Location: ${_currentTelemetry?.latitude.toStringAsFixed(4) ?? "17.9712"}° N, ${_currentTelemetry?.longitude.toStringAsFixed(4) ?? "-76.7928"}° W\nGeohash: ${_currentTelemetry?.geohash ?? "d71r9"} (Accuracy: ~150m)',
+                      _locationLabel(),
                       style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
                     ),
                   ),
@@ -163,19 +166,24 @@ class _SOSTriageScreenState extends State<SOSTriageScreen> {
                     Positioned(
                       left: _dragPosition,
                       child: GestureDetector(
-                        onHorizontalDragUpdate: (details) {
-                          setState(() {
-                            _dragPosition += details.delta.dx;
-                            _dragPosition = _dragPosition.clamp(0.0, _sliderWidth - 56.0);
-                          });
-                        },
-                        onHorizontalDragEnd: (details) {
-                          if (_dragPosition > _sliderWidth - 70) {
-                            _dispatchSOSAlert();
-                          } else {
-                            setState(() => _dragPosition = 0.0);
-                          }
-                        },
+                        onHorizontalDragUpdate: _isDispatching
+                            ? null
+                            : (details) {
+                                setState(() {
+                                  _dragPosition += details.delta.dx;
+                                  _dragPosition =
+                                      _dragPosition.clamp(0.0, _sliderWidth - 56.0);
+                                });
+                              },
+                        onHorizontalDragEnd: _isDispatching
+                            ? null
+                            : (details) {
+                                if (_dragPosition > _sliderWidth - 70) {
+                                  _dispatchSOSAlert();
+                                } else {
+                                  setState(() => _dragPosition = 0.0);
+                                }
+                              },
                         child: Container(
                           width: 56,
                           height: 56,
@@ -183,7 +191,16 @@ class _SOSTriageScreenState extends State<SOSTriageScreen> {
                             color: Color(0xFFFF3344),
                             shape: BoxShape.circle,
                           ),
-                          child: const Icon(Icons.arrow_forward_rounded, color: Colors.white),
+                          child: _isDispatching
+                              ? const Padding(
+                                  padding: EdgeInsets.all(18),
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Colors.white,
+                                  ),
+                                )
+                              : const Icon(Icons.arrow_forward_rounded,
+                                  color: Colors.white),
                         ),
                       ),
                     ),
@@ -195,6 +212,23 @@ class _SOSTriageScreenState extends State<SOSTriageScreen> {
         ),
       ),
     );
+  }
+
+  /// Shows real coordinates or says so plainly. Previously a fixed fallback was
+  /// rendered as though it were a GPS fix.
+  String _locationLabel() {
+    final telemetry = _currentTelemetry;
+    if (telemetry == null) return 'Location: acquiring GPS fix...';
+    if (!telemetry.hasFix) {
+      return 'Location: unavailable — enable location to attach coordinates';
+    }
+
+    final lat = telemetry.latitude;
+    final lon = telemetry.longitude;
+    final latLabel = '${lat.abs().toStringAsFixed(4)}° ${lat >= 0 ? 'N' : 'S'}';
+    final lonLabel = '${lon.abs().toStringAsFixed(4)}° ${lon >= 0 ? 'E' : 'W'}';
+    return 'Location: $latLabel, $lonLabel\n'
+        'Accuracy: ~${telemetry.accuracyMeters.toStringAsFixed(0)}m';
   }
 
   Widget _buildCategoryCard(String key, String label, Color color) {
@@ -222,7 +256,10 @@ class _SOSTriageScreenState extends State<SOSTriageScreen> {
     );
   }
 
-  void _dispatchSOSAlert() async {
+  Future<void> _dispatchSOSAlert() async {
+    if (_isDispatching) return;
+    setState(() => _isDispatching = true);
+
     final sosRequest = {
       'category': _selectedCategory,
       'headcount': _headcount,
@@ -232,25 +269,40 @@ class _SOSTriageScreenState extends State<SOSTriageScreen> {
       'latitude': _currentTelemetry?.latitude,
       'longitude': _currentTelemetry?.longitude,
     };
-    
+
+    // Resolved before awaiting so the confirmation lands on the dashboard's
+    // messenger after this screen is popped.
+    final messenger = ScaffoldMessenger.of(context);
+    final navigator = Navigator.of(context);
+
     await _storageService.saveSOSRequest(sosRequest);
-    await sl<MeshService>().broadcastSOS(sosRequest);
+    final peerCount = await sl<MeshService>().broadcastSOS(sosRequest);
 
     if (!mounted) return;
-    
-    ScaffoldMessenger.of(context).showSnackBar(
+    navigator.pop();
+
+    // The sender gets this quiet confirmation only. Raising the full-screen
+    // alarm overlay for your own emergency was alarming and unhelpful.
+    messenger.showSnackBar(
       SnackBar(
-        content: Text('SOS BROADCAST SENT: $_selectedCategory'),
-        backgroundColor: const Color(0xFFFF3344),
-        duration: const Duration(seconds: 4),
-        action: SnackBarAction(
-          label: 'OK',
-          textColor: Colors.white,
-          onPressed: () {},
+        behavior: SnackBarBehavior.floating,
+        backgroundColor: const Color(0xFF14361F),
+        duration: const Duration(seconds: 5),
+        content: Row(
+          children: [
+            const Icon(Icons.check_circle_outline, color: Color(0xFF00E676), size: 20),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                peerCount > 0
+                    ? 'SOS created. Relaying to $peerCount nearby node${peerCount == 1 ? '' : 's'}.'
+                    : 'SOS created. It will relay as soon as a node is in range.',
+                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+              ),
+            ),
+          ],
         ),
       ),
     );
-
-    Navigator.pop(context);
   }
 }
