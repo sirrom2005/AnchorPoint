@@ -11,14 +11,47 @@ class AddResourceScreen extends StatefulWidget {
 }
 
 class _AddResourceScreenState extends State<AddResourceScreen> {
-  final StorageService _storageService = StorageService();
+  final StorageService _storageService = sl<StorageService>();
   String _selectedResource = 'WATER';
   final TextEditingController _detailsController = TextEditingController();
+  bool _isPublishing = false;
 
   @override
   void dispose() {
     _detailsController.dispose();
     super.dispose();
+  }
+
+  Future<void> _publish() async {
+    if (_isPublishing) return;
+    setState(() => _isPublishing = true);
+
+    final resource = {
+      'type': _selectedResource,
+      'details': _detailsController.text.trim(),
+    };
+
+    final messenger = ScaffoldMessenger.of(context);
+    final navigator = Navigator.of(context);
+
+    await _storageService.saveResource(resource);
+    final peerCount = await sl<MeshService>().broadcastResource(resource);
+
+    if (!mounted) return;
+    navigator.pop();
+
+    messenger.showSnackBar(
+      SnackBar(
+        behavior: SnackBarBehavior.floating,
+        backgroundColor: const Color(0xFF14361F),
+        content: Text(
+          peerCount > 0
+              ? '$_selectedResource offer published to $peerCount nearby node${peerCount == 1 ? '' : 's'}.'
+              : '$_selectedResource offer saved. It will relay once a node is in range.',
+          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+        ),
+      ),
+    );
   }
 
   @override
@@ -60,24 +93,25 @@ class _AddResourceScreenState extends State<AddResourceScreen> {
               ),
             ),
             const Spacer(),
-            ElevatedButton(
-              onPressed: () async {
-                final resource = {
-                  'type': _selectedResource,
-                  'details': _detailsController.text,
-                };
-                
-                await _storageService.saveResource(resource);
-                await sl<MeshService>().broadcastResource(resource);
-                
-                if (mounted) Navigator.pop(context);
-              },
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF00E676),
-                foregroundColor: Colors.black,
-                minimumSize: const Size(double.infinity, 54),
+            SafeArea(
+              top: false,
+              child: ElevatedButton(
+                onPressed: _isPublishing ? null : _publish,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF00E676),
+                  foregroundColor: Colors.black,
+                  minimumSize: const Size(double.infinity, 54),
+                ),
+                child: _isPublishing
+                    ? const SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(
+                            strokeWidth: 2, color: Colors.black),
+                      )
+                    : const Text('PUBLISH TO MESH',
+                        style: TextStyle(fontWeight: FontWeight.bold)),
               ),
-              child: const Text('PUBLISH TO MESH', style: TextStyle(fontWeight: FontWeight.bold)),
             ),
           ],
         ),
