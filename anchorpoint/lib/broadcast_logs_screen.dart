@@ -12,31 +12,37 @@ class BroadcastLogsScreen extends StatelessWidget {
       appBar: AppBar(title: const Text('RECENT BROADCASTS'), centerTitle: true),
       body: Consumer<MeshService>(
         builder: (context, meshService, child) {
-          final broadcasts = meshService.getRecentBroadcasts();
+          final broadcasts = meshService.recentBroadcasts;
 
           if (broadcasts.isEmpty) {
             return const Center(
-              child: Text('No broadcasts received yet.', style: TextStyle(color: Colors.grey)),
+              child: Text('No broadcasts received yet.',
+                  style: TextStyle(color: Colors.grey)),
             );
           }
 
           return ListView.separated(
             itemCount: broadcasts.length,
             padding: const EdgeInsets.all(16),
-            separatorBuilder: (_, __) => const Divider(color: Colors.white10),
+            separatorBuilder: (_, _) => const Divider(color: Colors.white10),
             itemBuilder: (context, index) {
-              final b = broadcasts[index];
-              final isUrgent = b['isUrgent'] ?? false;
-              final timeStr = DateFormat('h:mm a').format(b['timestamp']);
-              
+              final broadcast = broadcasts[index];
+              final accent = broadcast.isUrgent ? Colors.red : Colors.blue;
+
               return ListTile(
                 leading: CircleAvatar(
-                  backgroundColor: isUrgent ? Colors.red.withValues(alpha: 0.2) : Colors.blue.withValues(alpha: 0.2),
-                  child: Icon(isUrgent ? Icons.warning : Icons.info, size: 16, color: isUrgent ? Colors.red : Colors.blue),
+                  backgroundColor: accent.withValues(alpha: 0.2),
+                  child: Icon(
+                    broadcast.isUrgent ? Icons.warning : Icons.info,
+                    size: 16,
+                    color: accent,
+                  ),
                 ),
-                title: Text('${b['nodeId']}: "${b['content']}"'),
-                subtitle: Text('$timeStr'),
-                trailing: const Icon(Icons.chevron_right, color: Colors.grey),
+                title: Text('${broadcast.senderName}: "${broadcast.content}"'),
+                subtitle: Text(
+                  '${broadcast.label} • ${DateFormat('h:mm a').format(broadcast.timestamp)}',
+                  style: const TextStyle(fontSize: 11, color: Colors.grey),
+                ),
               );
             },
           );
