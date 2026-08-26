@@ -1,96 +1,140 @@
 import 'dart:convert';
 import 'package:cryptography/cryptography.dart';
 
+/// Thrown when a payload cannot be authenticated with the derived session key.
+class DecryptionFailure implements Exception {
+  final String reason;
+  const DecryptionFailure(this.reason);
+
+  @override
+  String toString() => 'DecryptionFailure: $reason';
+}
+
+/// Direct (one-to-one) mesh traffic is encrypted with AES-256-GCM under a key
+/// derived from an X25519 exchange.
+///
+/// Both sides arrive at the same key because ECDH is symmetric: the sender
+/// combines its private key with the recipient's public key (read from the
+/// recipient's GATT identity characteristic), and the recipient combines its
+/// private key with the sender's public key (carried on the packet).
+///
+/// Broadcasts (SOS / RESOURCE) are deliberately *not* encrypted: they are
+/// one-to-many and every nearby device must be able to relay and read them.
 class EncryptionService {
-  final _algorithm = AesGcm.with256bits();
+  static const int _nonceLength = 12;
+  static const int _macLength = 16;
+
+  static final List<int> _kdfSalt = utf8.encode('anchorpoint-mesh-hkdf-v1');
+  static final List<int> _kdfInfo = utf8.encode('anchorpoint-direct-aes256gcm');
+
+  final _cipher = AesGcm.with256bits();
   final _keyExchange = X25519();
-  
-  KeyPair? _myKeyPair;
+  final _kdf = Hkdf(hmac: Hmac.sha256(), outputLength: 32);
+
+  SimpleKeyPair? _keyPair;
+  SimplePublicKey? _publicKey;
+
+  /// Derived keys cached by the peer's public key, so a peer changing its
+  /// display name or BLE address cannot invalidate an established session.
   final Map<String, SecretKey> _sessionKeys = {};
 
   Future<void> initialize() async {
-    _myKeyPair = await _keyExchange.newKeyPair();
+    if (_keyPair != null) return;
+    _keyPair = await _keyExchange.newKeyPair();
+    _publicKey = await _keyPair!.extractPublicKey();
   }
 
-  Future<PublicKey> getMyPublicKey() async {
-    if (_myKeyPair == null) await initialize();
-    return _myKeyPair!.extractPublicKey();
+  /// This device's X25519 public key, wire-encoded for transmission.
+  Future<String> publicKeyBase64() async {
+    await initialize();
+    return base64Encode(_publicKey!.bytes);
   }
 
-  /// In a real mesh, we receive the peer's public key over the air.
-  /// Here we simulate deriving a shared secret from it.
-  Future<void> establishSession(String nodeId, PublicKey peerPublicKey) async {
-    if (_myKeyPair == null) await initialize();
-    
-    final sharedSecret = await _keyExchange.sharedSecretKey(
-      keyPair: _myKeyPair!,
-      remotePublicKey: peerPublicKey,
-    );
-    
-    // In X25519, we should KDF the shared secret into an AES key
-    // For this implementation, we extract the bytes and wrap as SecretKey
-    final bytes = await sharedSecret.extractBytes();
-    _sessionKeys[nodeId] = SecretKey(bytes);
+  /// Short human-comparable digest of our public key, for out-of-band
+  /// verification. Keys are per-session, so this changes on relaunch.
+  Future<String> fingerprint() async {
+    await initialize();
+    final digest = await Sha256().hash(_publicKey!.bytes);
+    return digest.bytes
+        .take(6)
+        .map((b) => b.toRadixString(16).padLeft(2, '0').toUpperCase())
+        .join(':');
   }
 
-  Future<String> encryptMessage(String cleartext, {String? nodeId}) async {
-    // Fallback to mock secret if no session established
-    SecretKey secretKey;
-    if (nodeId != null && _sessionKeys.containsKey(nodeId)) {
-      secretKey = _sessionKeys[nodeId]!;
-    } else {
-      final mockBytes = utf8.encode('anchorpoint-p2p-mesh-secure-key-256'.padRight(32).substring(0, 32));
-      secretKey = SecretKey(mockBytes);
+  Future<SecretKey> _sessionKey(String peerPublicKeyBase64) async {
+    final cached = _sessionKeys[peerPublicKeyBase64];
+    if (cached != null) return cached;
+
+    await initialize();
+
+    final SimplePublicKey peerKey;
+    try {
+      peerKey = SimplePublicKey(
+        base64Decode(peerPublicKeyBase64),
+        type: KeyPairType.x25519,
+      );
+    } catch (e) {
+      throw DecryptionFailure('malformed peer public key');
     }
 
-    final cleartextBytes = utf8.encode(cleartext);
-    final secretBox = await _algorithm.encrypt(
-      cleartextBytes,
+    final sharedSecret = await _keyExchange.sharedSecretKey(
+      keyPair: _keyPair!,
+      remotePublicKey: peerKey,
+    );
+
+    // The raw ECDH output is not uniformly distributed, so it must be run
+    // through a KDF rather than used directly as an AES key.
+    final derived = await _kdf.deriveKey(
+      secretKey: sharedSecret,
+      nonce: _kdfSalt,
+      info: _kdfInfo,
+    );
+
+    _sessionKeys[peerPublicKeyBase64] = derived;
+    return derived;
+  }
+
+  /// Returns base64(nonce || mac || ciphertext).
+  Future<String> encryptFor(String peerPublicKeyBase64, String cleartext) async {
+    final secretKey = await _sessionKey(peerPublicKeyBase64);
+    final secretBox = await _cipher.encrypt(
+      utf8.encode(cleartext),
       secretKey: secretKey,
     );
-    
-    final combined = [
+
+    return base64Encode([
       ...secretBox.nonce,
       ...secretBox.mac.bytes,
       ...secretBox.cipherText,
-    ];
-    
-    return base64Encode(combined);
+    ]);
   }
 
-  Future<String> decryptMessage(String ciphertextBase64, {String? nodeId}) async {
-    try {
-      SecretKey secretKey;
-      if (nodeId != null && _sessionKeys.containsKey(nodeId)) {
-        secretKey = _sessionKeys[nodeId]!;
-      } else {
-        final mockBytes = utf8.encode('anchorpoint-p2p-mesh-secure-key-256'.padRight(32).substring(0, 32));
-        secretKey = SecretKey(mockBytes);
-      }
+  Future<String> decryptFrom(String peerPublicKeyBase64, String payload) async {
+    final secretKey = await _sessionKey(peerPublicKeyBase64);
 
-      final combined = base64Decode(ciphertextBase64);
-      final nonce = combined.sublist(0, 12);
-      final mac = combined.sublist(12, 28);
-      final cipherText = combined.sublist(28);
-      
-      final secretBox = SecretBox(
-        cipherText,
-        nonce: nonce,
-        mac: Mac(mac),
-      );
-      
-      final cleartextBytes = await _algorithm.decrypt(
-        secretBox,
-        secretKey: secretKey,
-      );
-      
-      return utf8.decode(cleartextBytes);
+    final List<int> combined;
+    try {
+      combined = base64Decode(payload);
+    } catch (_) {
+      throw const DecryptionFailure('payload is not valid base64');
+    }
+
+    if (combined.length < _nonceLength + _macLength) {
+      throw const DecryptionFailure('payload too short to contain nonce and tag');
+    }
+
+    final secretBox = SecretBox(
+      combined.sublist(_nonceLength + _macLength),
+      nonce: combined.sublist(0, _nonceLength),
+      mac: Mac(combined.sublist(_nonceLength, _nonceLength + _macLength)),
+    );
+
+    try {
+      return utf8.decode(await _cipher.decrypt(secretBox, secretKey: secretKey));
     } catch (e) {
-      return '[DECRYPTION ERROR: AUTHENTICATION FAILED]';
+      throw const DecryptionFailure('authentication tag mismatch');
     }
   }
 
-  String getFingerprint() {
-    return 'ECDH-X25519: 8A:F2:C4:99...E2:B1';
-  }
+  void forgetSessions() => _sessionKeys.clear();
 }

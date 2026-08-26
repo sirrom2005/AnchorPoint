@@ -1,4 +1,7 @@
 import 'package:flutter/material.dart';
+import 'services/encryption_service.dart';
+import 'services/mesh_engine.dart';
+import 'services/service_locator.dart';
 import 'services/storage_service.dart';
 
 class ProfileScreen extends StatefulWidget {
@@ -12,7 +15,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
   final List<String> _roles = ['GENERAL VOLUNTEER', 'MEDICAL PROFESSIONAL', 'SEARCH & RESCUE', 'COMMUNICATIONS', 'LOGISTICS'];
   String _selectedRole = 'GENERAL VOLUNTEER';
   final TextEditingController _nameController = TextEditingController();
-  final StorageService _storageService = StorageService();
+  final StorageService _storageService = sl<StorageService>();
+
+  String _deviceId = '';
+  String? _fingerprint;
 
   @override
   void initState() {
@@ -22,17 +28,40 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   Future<void> _loadProfile() async {
     final profile = await _storageService.getProfile();
+    final deviceId = await _storageService.getDeviceId();
+    final fingerprint = await sl<EncryptionService>().fingerprint();
+    if (!mounted) return;
+
     setState(() {
       _nameController.text = profile['name']!;
       _selectedRole = profile['role']!;
+      _deviceId = deviceId;
+      _fingerprint = fingerprint;
     });
   }
 
   Future<void> _saveProfile() async {
-    await _storageService.saveProfile(_nameController.text, _selectedRole);
+    final name = _nameController.text.trim();
+    if (name.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Enter a display name so peers can identify you.')),
+      );
+      return;
+    }
+
+    // Captured before the pop; resolving the messenger afterwards found a
+    // dead context and silently dropped the confirmation.
+    final messenger = ScaffoldMessenger.of(context);
+    final navigator = Navigator.of(context);
+
+    await _storageService.saveProfile(name, _selectedRole);
+    // Peers read the display name from the identity characteristic, so the
+    // advert has to be refreshed for the change to propagate.
+    await sl<MeshEngine>().refreshIdentity();
+
     if (!mounted) return;
-    Navigator.pop(context);
-    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Profile saved.')));
+    navigator.pop();
+    messenger.showSnackBar(const SnackBar(content: Text('Profile saved.')));
   }
 
   @override
@@ -104,11 +133,17 @@ class _ProfileScreenState extends State<ProfileScreen> {
               ),
             ),
             const SizedBox(height: 30),
-            const Text('VERIFICATIONS', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.grey)),
+            const Text('MESH IDENTITY', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.grey)),
             const SizedBox(height: 8),
-            _verificationRow('Device Integrity', true),
-            _verificationRow('Mesh Reputation', true),
-            _verificationRow('Professional Cert', false),
+            // Real values replacing the previously hardcoded "verified" badges.
+            _identityRow('Mesh ID', _deviceId.isEmpty ? '...' : _deviceId),
+            _identityRow('Session Key', _fingerprint ?? 'generating...'),
+            const SizedBox(height: 8),
+            const Text(
+              'Your Mesh ID identifies this device to peers and does not change. '
+              'The session key is regenerated each time the app starts.',
+              style: TextStyle(fontSize: 11, color: Colors.grey),
+            ),
             const SizedBox(height: 40),
             ElevatedButton(
               onPressed: _saveProfile,
@@ -126,16 +161,24 @@ class _ProfileScreenState extends State<ProfileScreen> {
     );
   }
 
-  Widget _verificationRow(String label, bool verified) {
+  Widget _identityRow(String label, String value) {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 8),
       child: Row(
         children: [
-          Icon(verified ? Icons.check_circle : Icons.error_outline, size: 16, color: verified ? const Color(0xFF00E676) : Colors.orange),
-          const SizedBox(width: 8),
           Text(label, style: const TextStyle(color: Colors.white70)),
           const Spacer(),
-          Text(verified ? 'VERIFIED' : 'PENDING', style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: verified ? const Color(0xFF00E676) : Colors.orange)),
+          Flexible(
+            child: Text(
+              value,
+              textAlign: TextAlign.end,
+              style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.bold,
+                fontFamily: 'monospace',
+              ),
+            ),
+          ),
         ],
       ),
     );

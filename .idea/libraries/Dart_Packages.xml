@@ -289,27 +289,6 @@
             </list>
           </value>
         </entry>
-        <entry key="flutter_local_notifications">
-          <value>
-            <list>
-              <option value="$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/flutter_local_notifications-17.2.4/lib" />
-            </list>
-          </value>
-        </entry>
-        <entry key="flutter_local_notifications_linux">
-          <value>
-            <list>
-              <option value="$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/flutter_local_notifications_linux-4.0.1/lib" />
-            </list>
-          </value>
-        </entry>
-        <entry key="flutter_local_notifications_platform_interface">
-          <value>
-            <list>
-              <option value="$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/flutter_local_notifications_platform_interface-7.2.0/lib" />
-            </list>
-          </value>
-        </entry>
         <entry key="flutter_map">
           <value>
             <list>
@@ -779,13 +758,6 @@
             </list>
           </value>
         </entry>
-        <entry key="timezone">
-          <value>
-            <list>
-              <option value="$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/timezone-0.9.4/lib" />
-            </list>
-          </value>
-        </entry>
         <entry key="typed_data">
           <value>
             <list>
@@ -824,14 +796,14 @@
         <entry key="vibration">
           <value>
             <list>
-              <option value="$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/vibration-1.9.0/lib" />
+              <option value="$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/vibration-3.1.8/lib" />
             </list>
           </value>
         </entry>
         <entry key="vibration_platform_interface">
           <value>
             <list>
-              <option value="$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/vibration_platform_interface-0.0.3/lib" />
+              <option value="$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/vibration_platform_interface-0.1.2/lib" />
             </list>
           </value>
         </entry>
@@ -934,9 +906,6 @@
       <root url="file://$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/flutter_blue_plus_platform_interface-7.0.0/lib" />
       <root url="file://$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/flutter_blue_plus_web-7.0.2/lib" />
       <root url="file://$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/flutter_lints-6.0.0/lib" />
-      <root url="file://$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/flutter_local_notifications-17.2.4/lib" />
-      <root url="file://$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/flutter_local_notifications_linux-4.0.1/lib" />
-      <root url="file://$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/flutter_local_notifications_platform_interface-7.2.0/lib" />
       <root url="file://$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/flutter_map-6.2.1/lib" />
       <root url="file://$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/flutter_map_tile_caching-9.0.1/lib" />
       <root url="file://$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/geolocator-13.0.4/lib" />
@@ -1001,14 +970,13 @@
       <root url="file://$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/synchronized-3.4.0/lib" />
       <root url="file://$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/term_glyph-1.2.2/lib" />
       <root url="file://$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/test_api-0.7.7/lib" />
-      <root url="file://$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/timezone-0.9.4/lib" />
       <root url="file://$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/typed_data-1.4.0/lib" />
       <root url="file://$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/unicode-0.3.1/lib" />
       <root url="file://$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/upower-0.7.0/lib" />
       <root url="file://$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/uuid-4.6.0/lib" />
       <root url="file://$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/vector_math-2.2.0/lib" />
-      <root url="file://$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/vibration-1.9.0/lib" />
-      <root url="file://$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/vibration_platform_interface-0.0.3/lib" />
+      <root url="file://$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/vibration-3.1.8/lib" />
+      <root url="file://$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/vibration_platform_interface-0.1.2/lib" />
       <root url="file://$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/vm_service-15.3.0/lib" />
       <root url="file://$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/web-1.1.1/lib" />
       <root url="file://$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/win32-5.15.0/lib" />
