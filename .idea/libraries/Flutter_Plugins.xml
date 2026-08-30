@@ -2,7 +2,6 @@
   <library name="Flutter Plugins" type="FlutterPluginsLibraryType">
     <CLASSES>
       <root url="file://$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/path_provider_linux-2.2.2" />
-      <root url="file://$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/device_info_plus-11.5.0" />
       <root url="file://$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/flutter_blue_plus_web-7.0.2" />
       <root url="file://$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/permission_handler-11.4.0" />
       <root url="file://$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/ble_peripheral-2.4.0" />
@@ -24,7 +23,6 @@
       <root url="file://$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/flutter_background_service_android-6.3.1" />
       <root url="file://$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/geolocator-13.0.4" />
       <root url="file://$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/battery_plus-6.2.3" />
-      <root url="file://$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/shared_preferences_foundation-2.5.6" />
       <root url="file://$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/path_provider-2.1.6" />
       <root url="file://$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/audioplayers_web-5.2.1" />
       <root url="file://$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/flutter_blue_plus_linux-7.0.3" />
@@ -35,6 +33,8 @@
       <root url="file://$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/path_provider_android-2.3.1" />
       <root url="file://$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/jni_flutter-1.0.2" />
       <root url="file://$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/flutter_background_service-5.1.0" />
+      <root url="file://$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/device_info_plus-13.2.0" />
+      <root url="file://$PROJECT_DIR$/../.pub-cache/hosted/pub.dev/shared_preferences_foundation-2.5.7" />
     </CLASSES>
     <JAVADOC />
     <SOURCES />
