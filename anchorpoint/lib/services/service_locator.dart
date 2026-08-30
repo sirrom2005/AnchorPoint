@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:get_it/get_it.dart';
 import 'alert_service.dart';
 import 'encryption_service.dart';
@@ -19,10 +21,10 @@ Future<void> setupServiceLocator() async {
   await encryption.initialize();
   sl.registerSingleton<EncryptionService>(encryption);
 
-  // 3. Mapping
+  // 3. Mapping — ObjectBox must not block the native splash screen.
   final mapService = MapService();
-  await mapService.initialize();
   sl.registerSingleton<MapService>(mapService);
+  unawaited(mapService.initialize());
 
   // 4. Hardware/Network
   sl.registerLazySingleton<TelemetryService>(() => TelemetryService());
