@@ -193,6 +193,8 @@ class MeshEngine {
 
   int _sequenceNumber = 0;
   bool _gattReady = false;
+  bool _hardwareStarting = false;
+  bool _peripheralPoweredOn = false;
   bool _running = false;
   String? _deviceId;
   String? _publicKey;
@@ -242,6 +244,8 @@ class MeshEngine {
       if (state == fbp.BluetoothAdapterState.on) {
         _initHardware();
       } else {
+        _gattReady = false;
+        _peripheralPoweredOn = false;
         _stopScanCycle();
       }
     });
@@ -253,22 +257,34 @@ class MeshEngine {
   }
 
   Future<void> _initHardware() async {
-    if (!_running) return;
+    if (!_running || _hardwareStarting) return;
+    _hardwareStarting = true;
     debugPrint('MeshEngine: initializing GATT server and scanner');
 
-    await _warmBroadcastIndex();
-    await _setupGattServer();
-    _listenForScanResults();
-    await _startScanCycle();
+    try {
+      await _warmBroadcastIndex();
+      await _setupGattServer();
+      if (!_gattReady && _running) {
+        Future<void>.delayed(const Duration(seconds: 4), () {
+          if (_running && !_gattReady && !_hardwareStarting) {
+            _initHardware();
+          }
+        });
+      }
+      _listenForScanResults();
+      await _startScanCycle();
 
-    _scanTimer?.cancel();
-    _scanTimer = Timer.periodic(_scanCycle, (_) => _startScanCycle());
+      _scanTimer?.cancel();
+      _scanTimer = Timer.periodic(_scanCycle, (_) => _startScanCycle());
 
-    _gossipTimer?.cancel();
-    _gossipTimer = Timer.periodic(_gossipInterval, (_) => _gossipWithKnownPeers());
+      _gossipTimer?.cancel();
+      _gossipTimer = Timer.periodic(_gossipInterval, (_) => _gossipWithKnownPeers());
 
-    _cleanupTimer?.cancel();
-    _cleanupTimer = Timer.periodic(const Duration(seconds: 20), (_) => _pruneState());
+      _cleanupTimer?.cancel();
+      _cleanupTimer = Timer.periodic(const Duration(seconds: 20), (_) => _pruneState());
+    } finally {
+      _hardwareStarting = false;
+    }
   }
 
   Future<void> _warmBroadcastIndex() async {
@@ -290,42 +306,106 @@ class MeshEngine {
     }
 
     try {
-      await BlePeripheral.initialize();
-
-      final dataCharacteristic = BleCharacteristic(
-        uuid: meshCharacteristicUuid,
-        properties: [
-          CharacteristicProperties.read.index,
-          CharacteristicProperties.write.index,
-          CharacteristicProperties.notify.index,
-        ],
-        permissions: [
-          AttributePermissions.readable.index,
-          AttributePermissions.writeable.index,
-        ],
-      );
-
-      final identityCharacteristic = BleCharacteristic(
-        uuid: meshIdentityCharacteristicUuid,
-        properties: [CharacteristicProperties.read.index],
-        permissions: [AttributePermissions.readable.index],
-      );
-
-      await BlePeripheral.addService(BleService(
-        uuid: meshServiceUuid,
-        primary: true,
-        characteristics: [dataCharacteristic, identityCharacteristic],
-      ));
-
+      final poweredOn = Completer<void>();
+      BlePeripheral.setBleStateChangeCallback((powered) {
+        _peripheralPoweredOn = powered;
+        if (powered && !poweredOn.isCompleted) poweredOn.complete();
+      });
       BlePeripheral.setReadRequestCallback(_handleReadRequest);
       BlePeripheral.setWriteRequestCallback(_handleWriteRequest);
+      BlePeripheral.setAdvertisingStatusUpdateCallback((advertising, error) {
+        if (error != null) {
+          debugPrint('MeshEngine: advertising error: $error');
+        } else {
+          debugPrint('MeshEngine: advertising=$advertising');
+        }
+      });
+
+      await BlePeripheral.initialize();
+
+      // iOS CBPeripheralManager.add() is a no-op until state is poweredOn,
+      // and the plugin's 5s addService waiter then surfaces as this timeout.
+      // The first state event can also be missed because the plugin registers
+      // Dart callbacks after creating the manager, so we wait briefly and retry.
+      if (!_peripheralPoweredOn) {
+        await Future.any([
+          poweredOn.future,
+          Future<void>.delayed(const Duration(seconds: 2)),
+        ]);
+      }
+
+      try {
+        await BlePeripheral.stopAdvertising();
+      } catch (_) {}
+      try {
+        await BlePeripheral.clearServices();
+      } catch (e) {
+        debugPrint('MeshEngine: clearServices: $e');
+      }
+
+      final service = BleService(
+        uuid: meshServiceUuid,
+        primary: true,
+        characteristics: [
+          BleCharacteristic(
+            uuid: meshCharacteristicUuid,
+            properties: [
+              CharacteristicProperties.read.index,
+              CharacteristicProperties.write.index,
+              CharacteristicProperties.notify.index,
+            ],
+            permissions: [
+              AttributePermissions.readable.index,
+              AttributePermissions.writeable.index,
+            ],
+          ),
+          BleCharacteristic(
+            uuid: meshIdentityCharacteristicUuid,
+            properties: [CharacteristicProperties.read.index],
+            permissions: [AttributePermissions.readable.index],
+          ),
+        ],
+      );
+
+      var added = await _meshServiceHosted();
+      for (var attempt = 0; attempt < 4 && !added; attempt++) {
+        try {
+          await BlePeripheral.addService(
+            service,
+            timeout: const Duration(seconds: 15),
+          );
+          added = true;
+        } catch (e) {
+          added = await _meshServiceHosted();
+          if (added) break;
+          debugPrint('MeshEngine: addService attempt ${attempt + 1}: $e');
+          await Future<void>.delayed(Duration(milliseconds: 500 * (attempt + 1)));
+        }
+      }
+
+      if (!added) {
+        throw StateError('Service addition timed out');
+      }
 
       _gattReady = true;
+      debugPrint('MeshEngine: GATT server ready');
     } catch (e) {
       debugPrint('MeshEngine: GATT setup failed: $e');
+      return;
     }
 
     await _startAdvertising();
+  }
+
+  Future<bool> _meshServiceHosted() async {
+    try {
+      final hosted = await BlePeripheral.getServices();
+      return hosted.any(
+        (id) => _normalizeUuid(id) == _normalizeUuid(meshServiceUuid),
+      );
+    } catch (_) {
+      return false;
+    }
   }
 
   ReadRequestResult? _handleReadRequest(
@@ -912,6 +992,8 @@ class MeshEngine {
 
   void stop() {
     _running = false;
+    _gattReady = false;
+    _hardwareStarting = false;
     _stopScanCycle();
     _gossipTimer?.cancel();
     _cleanupTimer?.cancel();

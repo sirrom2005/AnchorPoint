@@ -28,6 +28,10 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        // Flutter defaults this to android.app.Application; we need onCreate
+        // to create the mesh notification channel before the FGS starts.
+        manifestPlaceholders["applicationName"] =
+            "com.rohanmorris.anchorpoint.AnchorPointApplication"
     }
 
     buildTypes {
