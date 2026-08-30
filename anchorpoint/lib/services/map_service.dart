@@ -22,6 +22,9 @@ class MapService {
   }
 
   TileProvider getTileProvider() {
+    if (!_initialized) {
+      return NetworkTileProvider();
+    }
     return FMTCStore(storeName).getTileProvider(
       settings: FMTCTileProviderSettings(
         behavior: CacheBehavior.cacheFirst,

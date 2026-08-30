@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:flutter_background_service/flutter_background_service.dart';
@@ -10,36 +11,43 @@ import 'services/telemetry_service.dart';
 import 'services/mesh_service.dart';
 import 'services/service_locator.dart';
 
-void main() async {
+void main() {
   WidgetsFlutterBinding.ensureInitialized();
-
-  await setupServiceLocator();
-  await initializeBackgroundService();
-
   runApp(const AnchorPointApp());
 }
 
 Future<void> initializeBackgroundService() async {
-  final service = FlutterBackgroundService();
+  if (kIsWeb) return;
+  // The isolate does not host the mesh radio. Starting it on iOS only delays
+  // launch and trips BGTaskScheduler errors.
+  if (defaultTargetPlatform == TargetPlatform.iOS) return;
 
-  await service.configure(
-    androidConfiguration: AndroidConfiguration(
-      onStart: onStart,
-      autoStart: true,
-      isForegroundMode: true,
-      notificationChannelId: 'anchorpoint_mesh',
-      initialNotificationTitle: 'AnchorPoint',
-      // The background isolate does not yet run its own mesh radio, so this
-      // deliberately does not claim to be monitoring for SOS signals.
-      initialNotificationContent: 'Keeping AnchorPoint ready. Open the app to scan the mesh.',
-      foregroundServiceNotificationId: 888,
-    ),
-    iosConfiguration: IosConfiguration(
-      autoStart: true,
-      onForeground: onStart,
-      onBackground: onIosBackground,
-    ),
-  );
+  try {
+    final service = FlutterBackgroundService();
+    await service
+        .configure(
+          androidConfiguration: AndroidConfiguration(
+            onStart: onStart,
+            autoStart: true,
+            isForegroundMode: true,
+            // Must match AnchorPointApplication.MESH_NOTIFICATION_CHANNEL_ID.
+            notificationChannelId: 'anchorpoint_mesh',
+            initialNotificationTitle: 'AnchorPoint',
+            initialNotificationContent:
+                'Keeping AnchorPoint ready. Open the app to scan the mesh.',
+            foregroundServiceNotificationId: 888,
+            foregroundServiceTypes: const [AndroidForegroundType.connectedDevice],
+          ),
+          iosConfiguration: IosConfiguration(
+            autoStart: false,
+            onForeground: onStart,
+            onBackground: onIosBackground,
+          ),
+        )
+        .timeout(const Duration(seconds: 4));
+  } catch (e) {
+    debugPrint('AnchorPoint: background service configure skipped: $e');
+  }
 }
 
 @pragma('vm:entry-point')
@@ -67,12 +75,20 @@ class _AnchorPointAppState extends State<AnchorPointApp> {
 
   StreamSubscription<SOSAlert>? _alertSubscription;
   bool _alertVisible = false;
+  bool _ready = false;
 
   @override
   void initState() {
     super.initState();
+    unawaited(_boot());
+  }
+
+  Future<void> _boot() async {
+    await setupServiceLocator();
     sl<TelemetryService>().initialize();
     _alertSubscription = sl<AlertService>().sosAlerts.listen(_showGlobalSOSAlert);
+    unawaited(initializeBackgroundService());
+    if (mounted) setState(() => _ready = true);
   }
 
   @override
@@ -104,24 +120,63 @@ class _AnchorPointAppState extends State<AnchorPointApp> {
 
   @override
   Widget build(BuildContext context) {
+    final app = MaterialApp(
+      navigatorKey: _navigatorKey,
+      title: 'AnchorPoint Mesh Network',
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData.dark().copyWith(
+        scaffoldBackgroundColor: const Color(0xFF0A0E14),
+        colorScheme: const ColorScheme.dark(
+          primary: Color(0xFFFF3344),
+          secondary: Color(0xFF00E676),
+          surface: Color(0xFF121820),
+        ),
+      ),
+      home: _ready
+          ? const MeshRadarDashboardScreen()
+          : const _StartupSplash(),
+    );
+
+    if (!_ready) return app;
+
     return MultiProvider(
       providers: [
-        // `.value` because the locator owns this singleton's lifecycle.
         ChangeNotifierProvider<MeshService>.value(value: sl<MeshService>()),
       ],
-      child: MaterialApp(
-        navigatorKey: _navigatorKey,
-        title: 'AnchorPoint Mesh Network',
-        debugShowCheckedModeBanner: false,
-        theme: ThemeData.dark().copyWith(
-          scaffoldBackgroundColor: const Color(0xFF0A0E14),
-          colorScheme: const ColorScheme.dark(
-            primary: Color(0xFFFF3344),
-            secondary: Color(0xFF00E676),
-            surface: Color(0xFF121820),
+      child: app,
+    );
+  }
+}
+
+class _StartupSplash extends StatelessWidget {
+  const _StartupSplash();
+
+  @override
+  Widget build(BuildContext context) {
+    return const Scaffold(
+      backgroundColor: Color(0xFF0A0E14),
+      body: Center(
+        child: Padding(
+          padding: EdgeInsets.symmetric(horizontal: 48),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Image(
+                image: AssetImage('assets/branding/splash.png'),
+                fit: BoxFit.contain,
+              ),
+              SizedBox(height: 28),
+              SizedBox(
+                width: 22,
+                height: 22,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: Colors.white,
+                ),
+              ),
+            ],
           ),
         ),
-        home: const MeshRadarDashboardScreen(),
       ),
     );
   }
