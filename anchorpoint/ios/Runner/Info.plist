@@ -31,8 +31,6 @@
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>
-		<string>UIInterfaceOrientationLandscapeLeft</string>
-		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
 	<key>UISupportedInterfaceOrientations~ipad</key>
 	<array>
@@ -55,6 +53,12 @@
 	<string>Anchor Point uses Bluetooth to build a peer-to-peer mesh network without cellular service.</string>
 	<key>NSBluetoothPeripheralUsageDescription</key>
 	<string>Anchor Point uses Bluetooth to build a peer-to-peer mesh network without cellular service.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Anchor Point uses the local network for higher-throughput mesh links when Wi-Fi Direct or a shared LAN is available.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_anchorpoint._tcp</string>
+	</array>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>bluetooth-central</string>

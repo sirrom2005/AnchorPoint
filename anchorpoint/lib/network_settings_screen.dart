@@ -18,6 +18,7 @@ class _NetworkSettingsScreenState extends State<NetworkSettingsScreen> {
   final MapService _mapService = sl<MapService>();
 
   bool _bleEnabled = true;
+  bool _wifiEnabled = false;
   bool _emergencyMode = false;
   double _txPower = 0.7;
   String _cacheSize = 'Checking...';
@@ -32,6 +33,7 @@ class _NetworkSettingsScreenState extends State<NetworkSettingsScreen> {
 
   Future<void> _loadSettings() async {
     final ble = await _storageService.getBleEnabled();
+    final wifi = await _storageService.getWifiEnabled();
     final mode = await _storageService.getEmergencyMode();
     final power = await _storageService.getTxPower();
     final deviceId = await _storageService.getDeviceId();
@@ -41,6 +43,7 @@ class _NetworkSettingsScreenState extends State<NetworkSettingsScreen> {
     if (!mounted) return;
     setState(() {
       _bleEnabled = ble;
+      _wifiEnabled = wifi;
       _emergencyMode = mode;
       _txPower = power;
       _deviceId = deviceId;
@@ -53,17 +56,21 @@ class _NetworkSettingsScreenState extends State<NetworkSettingsScreen> {
     setState(() => _bleEnabled = val);
     await _storageService.setBleEnabled(val);
 
-    final engine = sl<MeshEngine>();
-    if (val) {
-      try {
-        await engine.start();
-      } catch (e) {
-        if (!mounted) return;
-        _notify('Could not start the mesh radio: $e');
-      }
-    } else {
-      engine.stop();
+    if (!val && !_wifiEnabled) {
+      sl<MeshEngine>().stop();
+      return;
     }
+    await _restartEngine();
+  }
+
+  Future<void> _toggleWifi(bool val) async {
+    setState(() => _wifiEnabled = val);
+    await _storageService.setWifiEnabled(val);
+    if (!val && !_bleEnabled) {
+      sl<MeshEngine>().stop();
+      return;
+    }
+    await _restartEngine();
   }
 
   Future<void> _updatePower(double val) async {
@@ -119,12 +126,13 @@ class _NetworkSettingsScreenState extends State<NetworkSettingsScreen> {
             value: _bleEnabled,
             onChanged: _toggleBle,
           ),
-          const ListTile(
-            title: Text('Wi-Fi Direct / Hotspot'),
-            subtitle: Text('Not implemented yet. BLE carries all mesh traffic.'),
-            enabled: false,
-            trailing: Text('UNAVAILABLE',
-                style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.grey)),
+          SwitchListTile(
+            title: const Text('Wi-Fi Direct / Local Network'),
+            subtitle: const Text(
+              'Android Wi-Fi Direct and iOS Bonjour. Higher throughput when peers share a LAN or Direct group.',
+            ),
+            value: _wifiEnabled,
+            onChanged: _toggleWifi,
           ),
           const Divider(),
           _buildSectionHeader('TRANSMISSION POWER'),

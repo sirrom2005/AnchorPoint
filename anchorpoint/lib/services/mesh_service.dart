@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
-import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import '../mesh_broadcast.dart';
 import '../mesh_node.dart';
 import 'alert_service.dart';
@@ -35,6 +34,11 @@ class MeshService with ChangeNotifier {
       StreamController<MeshPacket>.broadcast();
   Stream<MeshPacket> get incomingMessages => _messageStream.stream;
 
+  /// Fired for chat that arrived while no conversation screen was open.
+  final StreamController<MeshPacket> _backgroundChat =
+      StreamController<MeshPacket>.broadcast();
+  Stream<MeshPacket> get backgroundChat => _backgroundChat.stream;
+
   StreamSubscription? _adapterSubscription;
   StreamSubscription? _nodeSubscription;
   StreamSubscription? _packetSubscription;
@@ -58,8 +62,8 @@ class MeshService with ChangeNotifier {
     if (_radioStarted) return;
     _radioStarted = true;
 
-    _adapterSubscription = FlutterBluePlus.adapterState.listen((state) {
-      if (state == BluetoothAdapterState.on) {
+    _adapterSubscription = _engine.radioStatus.listen((event) {
+      if (event.bleOn || event.wifiOn) {
         if (_status != MeshStatus.error) _status = MeshStatus.scanning;
       } else {
         _status = MeshStatus.bluetoothOff;
@@ -108,7 +112,13 @@ class MeshService with ChangeNotifier {
 
     switch (packet.type) {
       case 'CHAT':
+        unawaited(_persistIncomingChat(packet));
+        final chatOpen = _messageStream.hasListener;
+        if (!_messageStream.isClosed) _messageStream.add(packet);
+        if (!chatOpen && !_backgroundChat.isClosed) _backgroundChat.add(packet);
+        break;
       case 'ACK':
+        unawaited(_persistAck(packet));
         if (!_messageStream.isClosed) _messageStream.add(packet);
         break;
 
@@ -141,6 +151,55 @@ class MeshService with ChangeNotifier {
     }
     notifyListeners();
     return true;
+  }
+
+  Iterable<String> _threadIdsFor(MeshPacket packet) {
+    final ids = <String>{packet.senderId};
+    final remote = packet.sourceRemoteId;
+    if (remote != null && remote.isNotEmpty) ids.add(remote);
+    for (final node in _discoveredNodes) {
+      if (node.stableId == packet.senderId) ids.add(node.remoteId);
+    }
+    return ids.where((id) => id.isNotEmpty);
+  }
+
+  Future<void> _persistIncomingChat(MeshPacket packet) async {
+    final message = {
+      'sender': 'THEM',
+      'cleartext': packet.readable
+          ? packet.payload
+          : 'Message could not be decrypted.',
+      'readable': packet.readable,
+      'sentAt': DateTime.now().toIso8601String(),
+      'status': 'UNREAD',
+      'packetId': packet.id,
+    };
+    for (final threadId in _threadIdsFor(packet)) {
+      await _storageService.saveChatMessage(threadId, message);
+    }
+    notifyListeners();
+  }
+
+  Future<void> _persistAck(MeshPacket packet) async {
+    final seq = int.tryParse(packet.payload);
+    if (seq == null) return;
+    for (final threadId in _threadIdsFor(packet)) {
+      await _storageService.markChatAck(threadId, seq, 'READ');
+    }
+  }
+
+  /// Chat is opened with a snapshot; identity is learned after the first GATT
+  /// read. Always prefer the live node so inbound packets match.
+  MeshNode resolvePeer(MeshNode snapshot) {
+    for (final node in _discoveredNodes) {
+      if (node.remoteId == snapshot.remoteId) return node;
+      if (snapshot.stableId != null &&
+          snapshot.stableId!.isNotEmpty &&
+          node.stableId == snapshot.stableId) {
+        return node;
+      }
+    }
+    return snapshot;
   }
 
   /// [sequence] is echoed back in the peer's ACK, so the UI can mark the exact
@@ -238,6 +297,7 @@ class MeshService with ChangeNotifier {
     _nodeSubscription?.cancel();
     _packetSubscription?.cancel();
     _messageStream.close();
+    _backgroundChat.close();
     super.dispose();
   }
 }

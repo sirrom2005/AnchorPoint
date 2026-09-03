@@ -216,11 +216,11 @@ void main() {
       expect(method.contains("parts.join(' | ')"), isTrue);
     });
 
-    test('volunteer status gates BLE advertising; TX power is unused', () {
+    test('volunteer status gates BLE advertising; TX power is applied', () {
       final engine = File('lib/services/mesh_engine.dart').readAsStringSync();
       expect(engine.contains('getVolunteerStatus'), isTrue);
-      expect(engine.contains('getTxPower'), isFalse);
-      expect(engine.contains('setTxPower'), isFalse);
+      expect(engine.contains('getTxPower'), isTrue);
+      expect(engine.contains('setAdvertising'), isTrue);
     });
 
     test('device id is generated once and never rotated', () {
@@ -238,11 +238,12 @@ void main() {
       expect(map.contains('OpenMapTiles'), isFalse);
     });
 
-    test('Wi-Fi Direct is labelled unimplemented', () {
+    test('Wi-Fi Direct / Local Network is a real adapter switch', () {
       final settings =
           File('lib/network_settings_screen.dart').readAsStringSync();
-      expect(settings.contains('Not implemented yet'), isTrue);
-      expect(settings.contains('UNAVAILABLE'), isTrue);
+      expect(settings.contains('Wi-Fi Direct / Local Network'), isTrue);
+      expect(settings.contains('_toggleWifi'), isTrue);
+      expect(settings.contains('UNAVAILABLE'), isFalse);
     });
   });
 
@@ -306,6 +307,7 @@ void main() {
       expect(find.text('RECENT MESH BROADCASTS'), findsOneWidget);
       expect(find.textContaining('No recent broadcasts'), findsOneWidget);
       expect(find.byIcon(Icons.search), findsOneWidget);
+      expect(find.byIcon(Icons.settings_outlined), findsOneWidget);
       expect(find.byIcon(Icons.person_outline), findsOneWidget);
       expect(find.byIcon(Icons.map), findsOneWidget);
     });
@@ -323,7 +325,7 @@ void main() {
           findsOneWidget);
       expect(find.text('Infant Formula or Specific Care Needed'),
           findsOneWidget);
-      expect(find.text('SLIDE TO BROADCAST SOS >>>'), findsOneWidget);
+      expect(find.text('SLIDE TO BROADCAST SOS'), findsOneWidget);
       expect(find.textContaining('Blood'), findsNothing);
       expect(find.textContaining('countdown'), findsNothing);
       expect(find.textContaining('Geohash'), findsNothing);
@@ -426,7 +428,7 @@ void main() {
       expect(find.text('No broadcasts received yet.'), findsOneWidget);
     });
 
-    testWidgets('T17 network settings BLE, Wi-Fi Direct stub, emergency mode',
+    testWidgets('T17 network settings BLE, Wi-Fi Direct, emergency mode',
         (tester) async {
       tester.view.physicalSize = const Size(1170, 2532);
       tester.view.devicePixelRatio = 3;
@@ -451,8 +453,8 @@ void main() {
       await tester.pump(const Duration(milliseconds: 200));
       expect(find.text('NETWORK CONFIG'), findsOneWidget);
       expect(find.text('Bluetooth Low Energy (BLE)'), findsOneWidget);
-      expect(find.text('Wi-Fi Direct / Hotspot'), findsOneWidget);
-      expect(find.text('UNAVAILABLE'), findsOneWidget);
+      expect(find.text('Wi-Fi Direct / Local Network'), findsOneWidget);
+      expect(find.text('UNAVAILABLE'), findsNothing);
       expect(find.text('TRANSMISSION POWER'), findsOneWidget);
 
       await tester.drag(find.byType(ListView), const Offset(0, -1200));

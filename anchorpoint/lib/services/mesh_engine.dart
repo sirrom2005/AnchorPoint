@@ -2,12 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
-import 'package:flutter_blue_plus/flutter_blue_plus.dart' as fbp;
-import 'package:ble_peripheral/ble_peripheral.dart';
 import 'package:permission_handler/permission_handler.dart';
 import '../mesh_node.dart';
 import 'encryption_service.dart';
+import 'mesh_radio.dart';
 import 'permission_coordinator.dart';
 import 'storage_service.dart';
 import 'service_locator.dart';
@@ -144,6 +144,25 @@ bool packetBelongsToPeer(MeshPacket packet, MeshNode peer) {
   return packet.sourceRemoteId == peer.remoteId;
 }
 
+/// Mesh id encoded in BLE `localName` (`AP-XXXXXX`). Null when the advert is
+/// not an AnchorPoint name.
+String? advertisedMeshId(String? rawName) {
+  if (rawName == null || rawName.isEmpty) return null;
+  final match = RegExp(r'^AP-([A-Z0-9]{6})$', caseSensitive: false)
+      .firstMatch(rawName.trim());
+  return match?.group(1)?.toUpperCase();
+}
+
+/// iOS cannot keep a reliable GATT link in both directions at once. The node
+/// whose mesh id is lexicographically smaller is the only GATT client.
+bool shouldConnectAsGattClient({
+  required String localMeshId,
+  required String peerMeshId,
+}) {
+  if (localMeshId.isEmpty || peerMeshId.isEmpty) return false;
+  return localMeshId.toUpperCase().compareTo(peerMeshId.toUpperCase()) < 0;
+}
+
 class MeshEngine {
   static final MeshEngine _instance = MeshEngine._internal();
   factory MeshEngine() => _instance;
@@ -151,21 +170,19 @@ class MeshEngine {
 
   static const String meshServiceUuid = '56d95393-277d-411a-85b9-9749176378e0';
   static const String meshCharacteristicUuid = 'f78ebb0e-110a-4712-9721-e0c210d7a04a';
-
-  /// Read-only characteristic exposing `{id, name, key}` so peers can learn our
-  /// stable identity and public key before sending us anything.
   static const String meshIdentityCharacteristicUuid = '9c1a2f60-3d5b-4e77-9c2a-6f8b1d4e7a35';
 
-  static const Duration _scanWindow = Duration(seconds: 25);
   static const Duration _scanCycle = Duration(seconds: 30);
   static const Duration _gossipInterval = Duration(seconds: 45);
   static const Duration _nodeExpiry = Duration(seconds: 90);
-  static const Duration _gattOpTimeout = Duration(seconds: 25);
+  static const Duration _radioOpTimeout = Duration(seconds: 25);
   static const Duration _seenPacketRetention = Duration(hours: 24);
 
   /// Bounds the size of the index we hand to peers on a GATT read.
   static const int _advertisedIndexSize = 60;
   static const int _maxPacketsPerSyncSession = 12;
+
+  final MeshRadio _radio = MeshRadio.instance;
 
   final StreamController<List<MeshNode>> _nodeController =
       StreamController<List<MeshNode>>.broadcast();
@@ -174,6 +191,10 @@ class MeshEngine {
   final StreamController<MeshPacket> _packetController =
       StreamController<MeshPacket>.broadcast();
   Stream<MeshPacket> get inboundPackets => _packetController.stream;
+
+  final StreamController<MeshStatusEvent> _statusController =
+      StreamController<MeshStatusEvent>.broadcast();
+  Stream<MeshStatusEvent> get radioStatus => _statusController.stream;
 
   final Map<String, MeshNode> _activeNodes = {};
   final Map<String, DateTime> _lastSeen = {};
@@ -191,41 +212,60 @@ class MeshEngine {
   /// Transport addresses with a sync already queued but not yet started.
   final Set<String> _pendingSyncs = {};
 
+  /// BLE presents a different address for the same phone depending on role
+  /// (iOS CBPeripheral vs CBCentral). Map every address we have seen onto the
+  /// peer's stable mesh id, and prefer the scanned address for reconnects.
+  final Map<String, String> _stableIdByRemoteId = {};
+  final Map<String, String> _connectableByStableId = {};
+
   int _sequenceNumber = 0;
   bool _gattReady = false;
   bool _hardwareStarting = false;
-  bool _peripheralPoweredOn = false;
   bool _running = false;
+  bool _bleOn = false;
   String? _deviceId;
   String? _publicKey;
+  String? _cachedDisplayName;
 
   Timer? _cleanupTimer;
   Timer? _scanTimer;
   Timer? _gossipTimer;
-  StreamSubscription? _scanSubscription;
-  StreamSubscription? _adapterSubscription;
+  StreamSubscription? _radioSubscription;
 
-  /// Every GATT interaction runs through this chain. Both Android and iOS
-  /// degrade badly under concurrent connect/discover/write cycles, and the
-  /// previous fire-and-forget fan-out routinely produced dropped writes.
-  Future<void> _gattQueue = Future.value();
+  /// Every radio interaction runs through this chain. Both Android and iOS
+  /// degrade badly under concurrent connect/discover/write cycles.
+  Future<void> _radioQueue = Future.value();
+
+  bool get gattReady => _gattReady;
+  bool get bleOn => _bleOn;
 
   Future<void> start() async {
     if (_running) return;
     _running = true;
-    debugPrint('MeshEngine: starting hardware layer');
+    debugPrint('MeshEngine: starting native radio');
 
     _deviceId = await sl<StorageService>().getDeviceId();
     _publicKey = await sl<EncryptionService>().publicKeyBase64();
+    final profile = await sl<StorageService>().getProfile();
+    _cachedDisplayName = profile['name'];
+
+    final bleEnabled = await sl<StorageService>().getBleEnabled();
+    final wifiEnabled = await sl<StorageService>().getWifiEnabled();
+    final txPower = await sl<StorageService>().getTxPower();
+
+    final permissions = <Permission>[
+      Permission.bluetoothScan,
+      Permission.bluetoothConnect,
+      Permission.bluetoothAdvertise,
+      Permission.locationWhenInUse,
+    ];
+    if (wifiEnabled && Platform.isAndroid) {
+      permissions.add(Permission.nearbyWifiDevices);
+    }
 
     final statuses = await PermissionCoordinator.serialize(
       'mesh permissions',
-      () => [
-        Permission.bluetoothScan,
-        Permission.bluetoothConnect,
-        Permission.bluetoothAdvertise,
-        Permission.locationWhenInUse,
-      ].request(),
+      () => permissions.request(),
       <Permission, PermissionStatus>{},
     );
 
@@ -234,69 +274,80 @@ class MeshEngine {
         .map((e) => e.key)
         .toList();
 
-    if (denied.isNotEmpty && Platform.isAndroid) {
-      _running = false;
-      throw StateError('Bluetooth permissions denied: ${denied.join(', ')}');
-    }
-
-    _adapterSubscription?.cancel();
-    _adapterSubscription = fbp.FlutterBluePlus.adapterState.listen((state) {
-      if (state == fbp.BluetoothAdapterState.on) {
-        _initHardware();
-      } else {
-        _gattReady = false;
-        _peripheralPoweredOn = false;
-        _stopScanCycle();
-      }
-    });
-
-    final current = await fbp.FlutterBluePlus.adapterState.first;
-    if (current == fbp.BluetoothAdapterState.on) {
-      unawaited(_initHardware());
-    }
-  }
-
-  /// Volunteer "READY TO HELP" maps to BLE advertising. Scanning continues
-  /// so inbound SOS is still heard while hidden.
-  Future<void> setAdvertisingEnabled(bool enabled) async {
-    if (!_running) return;
-    if (enabled) {
-      if (_gattReady) await _startAdvertising();
-    } else {
-      try {
-        await BlePeripheral.stopAdvertising();
-      } catch (e) {
-        debugPrint('MeshEngine: stopAdvertising: $e');
+    if (denied.isNotEmpty && Platform.isAndroid && bleEnabled) {
+      final bleDenied = denied.any((p) =>
+          p == Permission.bluetoothScan ||
+          p == Permission.bluetoothConnect ||
+          p == Permission.bluetoothAdvertise);
+      if (bleDenied) {
+        _running = false;
+        throw StateError('Bluetooth permissions denied: ${denied.join(', ')}');
       }
     }
+
+    _radioSubscription?.cancel();
+    _radioSubscription = _radio.events.listen(
+      _onRadioEvent,
+      onError: (Object e) => debugPrint('MeshEngine: radio event error: $e'),
+    );
+
+    await _warmBroadcastIndex();
+    await _initHardware(
+      bleEnabled: bleEnabled,
+      wifiEnabled: wifiEnabled,
+      txPower: txPower,
+    );
   }
 
-  Future<void> _initHardware() async {
+  Future<void> _initHardware({
+    required bool bleEnabled,
+    required bool wifiEnabled,
+    required double txPower,
+  }) async {
     if (!_running || _hardwareStarting) return;
     _hardwareStarting = true;
-    debugPrint('MeshEngine: initializing GATT server and scanner');
+    debugPrint('MeshEngine: initializing native GATT / Wi-Fi');
 
     try {
-      await _warmBroadcastIndex();
-      await _setupGattServer();
-      if (!_gattReady && _running) {
-        Future<void>.delayed(const Duration(seconds: 4), () {
-          if (_running && !_gattReady && !_hardwareStarting) {
-            _initHardware();
-          }
-        });
+      final state = await _radio.start(
+        deviceId: _deviceId ?? '',
+        displayName: _cachedDisplayName ?? '',
+        identityJson: _identityJson(),
+        broadcastIndexJson: jsonEncode(_recentBroadcastIds),
+        bleEnabled: bleEnabled,
+        wifiEnabled: wifiEnabled,
+        txPower: txPower,
+      );
+      _gattReady = state['gattReady'] == true || !bleEnabled;
+      _bleOn = state['bleOn'] == true;
+      debugPrint(
+        'MeshEngine: radio started gattReady=$_gattReady advertising=${state['advertising']}',
+      );
+
+      final volunteer = await sl<StorageService>().getVolunteerStatus();
+      if (!volunteer) {
+        await _radio.setAdvertising(false);
+        debugPrint('MeshEngine: volunteer offline; advertising suppressed');
       }
-      _listenForScanResults();
-      await _startScanCycle();
 
       _scanTimer?.cancel();
-      _scanTimer = Timer.periodic(_scanCycle, (_) => _startScanCycle());
+      _scanTimer = Timer.periodic(_scanCycle, (_) async {
+        try {
+          await _radio.startScan();
+        } catch (e) {
+          debugPrint('MeshEngine: startScan failed: $e');
+        }
+      });
 
       _gossipTimer?.cancel();
       _gossipTimer = Timer.periodic(_gossipInterval, (_) => _gossipWithKnownPeers());
 
       _cleanupTimer?.cancel();
       _cleanupTimer = Timer.periodic(const Duration(seconds: 20), (_) => _pruneState());
+    } catch (e) {
+      debugPrint('MeshEngine: native radio failed: $e');
+      _gattReady = false;
+      rethrow;
     } finally {
       _hardwareStarting = false;
     }
@@ -312,293 +363,107 @@ class MeshEngine {
           .take(_advertisedIndexSize));
   }
 
-  // ---------------------------------------------------------------- GATT server
-
-  Future<void> _setupGattServer() async {
-    if (_gattReady) {
-      await _startAdvertising();
-      return;
-    }
-
-    try {
-      final poweredOn = Completer<void>();
-      BlePeripheral.setBleStateChangeCallback((powered) {
-        _peripheralPoweredOn = powered;
-        if (powered && !poweredOn.isCompleted) poweredOn.complete();
-      });
-      BlePeripheral.setReadRequestCallback(_handleReadRequest);
-      BlePeripheral.setWriteRequestCallback(_handleWriteRequest);
-      BlePeripheral.setAdvertisingStatusUpdateCallback((advertising, error) {
-        if (error != null) {
-          debugPrint('MeshEngine: advertising error: $error');
-        } else {
-          debugPrint('MeshEngine: advertising=$advertising');
-        }
-      });
-
-      await BlePeripheral.initialize();
-
-      // iOS CBPeripheralManager.add() is a no-op until state is poweredOn,
-      // and the plugin's 5s addService waiter then surfaces as this timeout.
-      // The first state event can also be missed because the plugin registers
-      // Dart callbacks after creating the manager, so we wait briefly and retry.
-      if (!_peripheralPoweredOn) {
-        await Future.any([
-          poweredOn.future,
-          Future<void>.delayed(const Duration(seconds: 2)),
-        ]);
-      }
-
-      try {
-        await BlePeripheral.stopAdvertising();
-      } catch (_) {}
-      try {
-        await BlePeripheral.clearServices();
-      } catch (e) {
-        debugPrint('MeshEngine: clearServices: $e');
-      }
-
-      final service = BleService(
-        uuid: meshServiceUuid,
-        primary: true,
-        characteristics: [
-          BleCharacteristic(
-            uuid: meshCharacteristicUuid,
-            properties: [
-              CharacteristicProperties.read.index,
-              CharacteristicProperties.write.index,
-              CharacteristicProperties.notify.index,
-            ],
-            permissions: [
-              AttributePermissions.readable.index,
-              AttributePermissions.writeable.index,
-            ],
-          ),
-          BleCharacteristic(
-            uuid: meshIdentityCharacteristicUuid,
-            properties: [CharacteristicProperties.read.index],
-            permissions: [AttributePermissions.readable.index],
-          ),
-        ],
-      );
-
-      var added = await _meshServiceHosted();
-      for (var attempt = 0; attempt < 4 && !added; attempt++) {
-        try {
-          await BlePeripheral.addService(
-            service,
-            timeout: const Duration(seconds: 15),
-          );
-          added = true;
-        } catch (e) {
-          added = await _meshServiceHosted();
-          if (added) break;
-          debugPrint('MeshEngine: addService attempt ${attempt + 1}: $e');
-          await Future<void>.delayed(Duration(milliseconds: 500 * (attempt + 1)));
-        }
-      }
-
-      if (!added) {
-        throw StateError('Service addition timed out');
-      }
-
-      _gattReady = true;
-      debugPrint('MeshEngine: GATT server ready');
-    } catch (e) {
-      debugPrint('MeshEngine: GATT setup failed: $e');
-      return;
-    }
-
-    await _startAdvertising();
-  }
-
-  Future<bool> _meshServiceHosted() async {
-    try {
-      final hosted = await BlePeripheral.getServices();
-      return hosted.any(
-        (id) => _normalizeUuid(id) == _normalizeUuid(meshServiceUuid),
-      );
-    } catch (_) {
-      return false;
-    }
-  }
-
-  ReadRequestResult? _handleReadRequest(
-    String deviceId,
-    String characteristicId,
-    int offset,
-    Uint8List? value,
-  ) {
-    final requested = _normalizeUuid(characteristicId);
-    final Uint8List payload;
-
-    if (requested == _normalizeUuid(meshIdentityCharacteristicUuid)) {
-      payload = Uint8List.fromList(utf8.encode(jsonEncode({
+  String _identityJson() => jsonEncode({
         'id': _deviceId ?? '',
         'name': _cachedDisplayName ?? '',
         'key': _publicKey ?? '',
-      })));
-    } else if (requested == _normalizeUuid(meshCharacteristicUuid)) {
-      payload = Uint8List.fromList(utf8.encode(jsonEncode(_recentBroadcastIds)));
-    } else {
-      return ReadRequestResult(value: Uint8List(0), status: 1);
-    }
+      });
 
-    // Long reads arrive as repeated requests with a growing offset. Ignoring it
-    // truncated the response and corrupted the peer's JSON parse.
-    if (offset <= 0) return ReadRequestResult(value: payload);
-    if (offset >= payload.length) {
-      return ReadRequestResult(value: Uint8List(0), offset: offset);
-    }
-    return ReadRequestResult(value: payload.sublist(offset), offset: offset);
-  }
-
-  WriteRequestResult? _handleWriteRequest(
-    String deviceId,
-    String characteristicId,
-    int offset,
-    Uint8List? value,
-  ) {
-    if (_normalizeUuid(characteristicId) != _normalizeUuid(meshCharacteristicUuid) ||
-        value == null) {
-      return WriteRequestResult(status: 1);
-    }
-
-    _handleInboundData(value, deviceId);
-    return WriteRequestResult(status: 0);
-  }
-
-  static String _normalizeUuid(String uuid) =>
-      uuid.replaceAll('-', '').toLowerCase();
-
-  String? _cachedDisplayName;
-
-  Future<void> _startAdvertising() async {
-    final volunteer = await sl<StorageService>().getVolunteerStatus();
-    if (!volunteer) {
-      debugPrint('MeshEngine: volunteer offline; advertising suppressed');
-      try {
-        await BlePeripheral.stopAdvertising();
-      } catch (_) {}
-      return;
-    }
-
-    final profile = await sl<StorageService>().getProfile();
-    _cachedDisplayName = profile['name'];
-
-    try {
-      await BlePeripheral.stopAdvertising();
-      // A 128-bit service UUID consumes 18 of the 31 available advertising
-      // bytes, so the readable display name is served from the identity
-      // characteristic instead of being crammed into the advert.
-      await BlePeripheral.startAdvertising(
-        services: [meshServiceUuid],
-        localName: 'AP-${_deviceId ?? '??????'}',
-      );
-    } catch (e) {
-      debugPrint('MeshEngine: advertising failed: $e');
-    }
-  }
-
-  // -------------------------------------------------------------------- scanning
-
-  void _listenForScanResults() {
-    _scanSubscription?.cancel();
-    _scanSubscription = fbp.FlutterBluePlus.scanResults.listen(
-      (results) {
-        for (final result in results) {
-          if (_isAnchorPoint(result)) _upsertNode(result);
+  void _onRadioEvent(Map<String, dynamic> event) {
+    switch (event['type']) {
+      case 'adapter':
+        _bleOn = event['bleOn'] == true;
+        if (!_statusController.isClosed) {
+          _statusController.add(MeshStatusEvent(
+            bleOn: _bleOn,
+            wifiOn: event['wifiOn'] == true,
+            gattReady: _gattReady,
+          ));
         }
-      },
-      onError: (Object e) => debugPrint('MeshEngine: scan stream error: $e'),
-    );
-  }
-
-  bool _isAnchorPoint(fbp.ScanResult result) {
-    if (result.advertisementData.serviceUuids.contains(fbp.Guid(meshServiceUuid))) {
-      return true;
-    }
-    final name = result.advertisementData.advName.isNotEmpty
-        ? result.advertisementData.advName
-        : result.device.platformName;
-    final lower = name.toLowerCase();
-    return lower.startsWith('ap-') || lower.contains('anchor');
-  }
-
-  /// Scanning is duty-cycled rather than started once: the previous single
-  /// 60-second call meant discovery stopped permanently a minute after launch.
-  Future<void> _startScanCycle() async {
-    if (!_running) return;
-    if (fbp.FlutterBluePlus.isScanningNow) return;
-    if (await fbp.FlutterBluePlus.adapterState.first != fbp.BluetoothAdapterState.on) {
-      return;
-    }
-
-    try {
-      await fbp.FlutterBluePlus.startScan(
-        timeout: _scanWindow,
-        continuousUpdates: true,
-        continuousDivisor: 4,
-        androidUsesFineLocation: true,
-        // Deliberately unfiltered: iOS peers cannot always fit the 128-bit
-        // service UUID in the advert, so name-based matching has to run too.
-      );
-    } catch (e) {
-      debugPrint('MeshEngine: startScan failed: $e');
+        break;
+      case 'status':
+        if (event.containsKey('gattReady')) {
+          _gattReady = event['gattReady'] == true;
+        }
+        final message = event['message'] as String?;
+        if (message != null) debugPrint('MeshEngine: $message');
+        break;
+      case 'log':
+        debugPrint('MeshEngine: ${event['message']}');
+        break;
+      case 'peer':
+        _upsertNode(
+          remoteId: event['remoteId'] as String? ?? '',
+          name: event['name'] as String? ?? '',
+          rssi: (event['rssi'] as num?)?.toInt() ?? -100,
+          transport: event['transport'] as String? ?? 'ble',
+        );
+        break;
+      case 'inbound':
+        final remoteId = event['remoteId'] as String? ?? '';
+        final payload = event['payload'];
+        if (payload is Uint8List) {
+          _handleInboundData(payload, remoteId);
+        } else if (payload is List<int>) {
+          _handleInboundData(Uint8List.fromList(payload), remoteId);
+        }
+        break;
+      case 'subscribed':
+        debugPrint('MeshEngine: central ${event['remoteId']} subscribed');
+        _gossipWithKnownPeers();
+        break;
     }
   }
 
-  void _stopScanCycle() {
-    _scanTimer?.cancel();
-    _scanTimer = null;
-    fbp.FlutterBluePlus.stopScan().catchError(
-      (Object e) => debugPrint('MeshEngine: stopScan failed: $e'),
-    );
-  }
-
-  void _upsertNode(fbp.ScanResult result) {
-    final remoteId = result.device.remoteId.str;
+  void _upsertNode({
+    required String remoteId,
+    required String name,
+    required int rssi,
+    required String transport,
+  }) {
+    if (remoteId.isEmpty) return;
     final isNew = !_activeNodes.containsKey(remoteId);
     _lastSeen[remoteId] = DateTime.now();
 
     final existing = _activeNodes[remoteId];
-    final distance = _calculateDistance(result.rssi);
+    final distance = _calculateDistance(rssi);
 
+    final advertisedId = advertisedMeshId(name);
     if (existing != null) {
       _activeNodes[remoteId] = existing.copyWith(
         distanceMeters: distance,
-        rssi: result.rssi,
+        rssi: rssi,
+        transport: transport,
+        stableId: advertisedId ?? existing.stableId,
+        id: advertisedId ?? existing.id,
       );
     } else {
-      final rawName = result.device.platformName.isNotEmpty
-          ? result.device.platformName
-          : result.advertisementData.advName;
-
       _activeNodes[remoteId] = MeshNode(
-        id: _friendlyFallbackName(rawName, remoteId),
+        id: advertisedId ?? _friendlyFallbackName(name, remoteId),
         remoteId: remoteId,
+        stableId: advertisedId,
         distanceMeters: distance,
-        rssi: result.rssi,
-        // Stable pseudo-random bearing; BLE gives no direction information.
+        rssi: rssi,
         angleDegrees: (remoteId.hashCode.abs() % 360).toDouble(),
         isDirect: true,
         hops: 1,
         latitude: 0,
         longitude: 0,
+        transport: transport,
       );
     }
 
     _publishNodes();
 
     if (isNew) {
-      debugPrint('MeshEngine: discovered $remoteId, scheduling sync');
+      debugPrint('MeshEngine: discovered $remoteId ($transport), scheduling sync');
       _syncWithPeer(remoteId);
     }
   }
 
   String _friendlyFallbackName(String rawName, String remoteId) {
     final cleaned = rawName
-        .replaceAll(RegExp(r'^(AP-|Anchor-|SOS-)', caseSensitive: false), '')
+        .replaceAll(RegExp(r'^(AP-|Anchor-|SOS-|wifi:)', caseSensitive: false), '')
         .trim();
     if (cleaned.isNotEmpty) return cleaned;
     final suffix =
@@ -612,7 +477,6 @@ class MeshEngine {
   }
 
   double _calculateDistance(int rssi) {
-    // Log-distance path loss with a 1 m reference of -59 dBm.
     final estimate = math.pow(10, (-59 - rssi) / 20).toDouble();
     return estimate.clamp(0.5, 2000.0);
   }
@@ -624,6 +488,10 @@ class MeshEngine {
     _lastSeen.removeWhere((remoteId, seen) {
       if (now.difference(seen) > _nodeExpiry) {
         _activeNodes.remove(remoteId);
+        final stable = _stableIdByRemoteId.remove(remoteId);
+        if (stable != null && _connectableByStableId[stable] == remoteId) {
+          _connectableByStableId.remove(stable);
+        }
         changed = true;
         return true;
       }
@@ -660,36 +528,33 @@ class MeshEngine {
     }
 
     if (_seenPackets.containsKey(packet.id)) {
-      // Already handled via another path; still record that this peer has it so
-      // we do not push it back to them.
       _deliveryLog.putIfAbsent(packet.id, () => {}).add(fromDeviceId);
       return;
     }
     _seenPackets[packet.id] = DateTime.now();
     _deliveryLog.putIfAbsent(packet.id, () => {}).add(fromDeviceId);
 
-    packet = packet.copyWith(sourceRemoteId: fromDeviceId);
-    packet = await _decryptIfNeeded(packet);
-
     _learnPeerIdentity(fromDeviceId, packet.senderId, packet.senderName);
+    final connectable = _connectableRemoteId(fromDeviceId, packet.senderId);
+    packet = packet.copyWith(sourceRemoteId: connectable);
+    packet = await _decryptIfNeeded(packet);
 
     debugPrint('MeshEngine: received ${packet.type} from ${packet.senderName}');
     if (!_packetController.isClosed) _packetController.add(packet);
 
     if (packet.isBroadcast) {
-      // Store with a decremented budget so it keeps spreading through gossip,
-      // but only while it still has hops left.
       if (packet.ttl > 0) {
         await sl<StorageService>().saveMeshBroadcast(
           packet.copyWith(ttl: packet.ttl - 1).toJson(),
         );
         _rememberBroadcastId(packet.id);
-        _gossipWithKnownPeers(exclude: fromDeviceId);
+        unawaited(_pushIndexToRadio());
+        _gossipWithKnownPeers(exclude: connectable);
       }
     }
 
     if (packet.type == 'CHAT') {
-      _sendAck(fromDeviceId, packet.sequence);
+      _sendAck(connectable, packet.sequence);
     }
   }
 
@@ -713,15 +578,48 @@ class MeshEngine {
   }
 
   void _learnPeerIdentity(String remoteId, String stableId, String displayName) {
-    final node = _activeNodes[remoteId];
-    if (node == null) return;
-    if (node.stableId == stableId && node.id == displayName) return;
+    if (remoteId.isEmpty || stableId.isEmpty) return;
 
-    _activeNodes[remoteId] = node.copyWith(
+    _stableIdByRemoteId[remoteId] = stableId;
+    if (_activeNodes.containsKey(remoteId)) {
+      _connectableByStableId[stableId] = remoteId;
+    } else {
+      _connectableByStableId.putIfAbsent(stableId, () => remoteId);
+    }
+
+    final nodeKey = _activeNodes.containsKey(remoteId)
+        ? remoteId
+        : _activeNodes.entries
+            .where((e) => e.value.stableId == stableId)
+            .map((e) => e.key)
+            .firstOrNull;
+
+    if (nodeKey == null) return;
+
+    _connectableByStableId[stableId] = nodeKey;
+    final node = _activeNodes[nodeKey]!;
+    if (node.stableId == stableId &&
+        (displayName.isEmpty || node.id == displayName)) {
+      return;
+    }
+
+    _activeNodes[nodeKey] = node.copyWith(
       stableId: stableId,
       id: displayName.isNotEmpty ? displayName : node.id,
     );
     _publishNodes();
+  }
+
+  /// Address we can pass to [MeshRadio.connect]. Inbound writes on iOS arrive
+  /// with a CBCentral UUID that is not in the scan table.
+  String _connectableRemoteId(String remoteId, String stableId) {
+    if (_activeNodes.containsKey(remoteId)) return remoteId;
+    final known = _connectableByStableId[stableId];
+    if (known != null && _activeNodes.containsKey(known)) return known;
+    for (final entry in _activeNodes.entries) {
+      if (entry.value.stableId == stableId) return entry.key;
+    }
+    return remoteId;
   }
 
   void _rememberBroadcastId(String id) {
@@ -729,6 +627,15 @@ class MeshEngine {
     _recentBroadcastIds.insert(0, id);
     if (_recentBroadcastIds.length > _advertisedIndexSize) {
       _recentBroadcastIds.removeLast();
+    }
+    unawaited(_pushIndexToRadio());
+  }
+
+  Future<void> _pushIndexToRadio() async {
+    try {
+      await _radio.setBroadcastIndex(jsonEncode(_recentBroadcastIds));
+    } catch (e) {
+      debugPrint('MeshEngine: index push failed: $e');
     }
   }
 
@@ -746,15 +653,13 @@ class MeshEngine {
       senderName: profile['name'] ?? 'Unknown',
       payload: payload,
       type: type,
-      // Callers supply the sequence for traffic they need to correlate with an
-      // acknowledgement; anything else just takes the next engine sequence.
       sequence: sequence ?? _sequenceNumber++,
       ttl: ttl ?? MeshPacket.defaultTtl,
     );
   }
 
   /// Queues a broadcast into the local store; gossip carries it to peers.
-  Future<void> broadcastPacket(String payload, String type) async {
+  Future<MeshPacket> broadcastPacket(String payload, String type) async {
     final packet = await _buildPacket(payload, type);
 
     _seenPackets[packet.id] = DateTime.now();
@@ -762,6 +667,7 @@ class MeshEngine {
     _rememberBroadcastId(packet.id);
 
     _gossipWithKnownPeers();
+    return packet;
   }
 
   Future<SendOutcome> sendDirectPacket(
@@ -791,15 +697,9 @@ class MeshEngine {
     String type, {
     int? sequence,
   }) async {
-    final device = fbp.BluetoothDevice.fromId(remoteId);
-
     try {
-      await _connect(device);
-      final characteristics = await _discover(device);
-      final dataChar = characteristics[meshCharacteristicUuid];
-      if (dataChar == null) throw StateError('peer exposes no mesh characteristic');
-
-      final identity = await _readIdentity(characteristics[meshIdentityCharacteristicUuid]);
+      await _radio.connect(remoteId);
+      final identity = await _readIdentity(remoteId);
       if (identity != null) {
         _learnPeerIdentity(remoteId, identity.id, identity.name);
       }
@@ -825,14 +725,14 @@ class MeshEngine {
         debugPrint('MeshEngine: no peer key for $remoteId, sending in the clear');
       }
 
-      await dataChar.write(
+      await _radio.writePacket(
+        remoteId,
         Uint8List.fromList(utf8.encode(jsonEncode(packet.toJson()))),
-        withoutResponse: false,
       );
 
       return SendOutcome(delivered: true, encrypted: packet.encrypted);
     } finally {
-      await _disconnect(device);
+      await _radio.disconnect(remoteId);
     }
   }
 
@@ -845,18 +745,14 @@ class MeshEngine {
     }
   }
 
-  /// Coalesces sync requests: a burst of broadcasts across several peers used
-  /// to queue one radio session per broadcast per peer, and the queue could
-  /// grow far longer than the data was useful for.
   Future<void> _syncWithPeer(String remoteId) {
+    if (_shouldSkipClientConnect(remoteId)) return Future.value();
     if (_pendingSyncs.contains(remoteId)) return Future.value();
     _pendingSyncs.add(remoteId);
 
     return _enqueue<void>(
       'sync with $remoteId',
       () async {
-        // Cleared before the session runs so anything stored while we are
-        // talking to this peer can schedule a follow-up round.
         _pendingSyncs.remove(remoteId);
         await _performSync(remoteId);
       },
@@ -864,21 +760,43 @@ class MeshEngine {
     ).whenComplete(() => _pendingSyncs.remove(remoteId));
   }
 
-  Future<void> _performSync(String remoteId) async {
-    final device = fbp.BluetoothDevice.fromId(remoteId);
+  bool _shouldSkipClientConnect(String remoteId) {
+    final node = _activeNodes[remoteId];
+    final peerId = node?.stableId ?? advertisedMeshId(node?.id) ?? '';
+    final localId = _deviceId ?? '';
+    if (!shouldConnectAsGattClient(localMeshId: localId, peerMeshId: peerId)) {
+      if (peerId.isEmpty) {
+        debugPrint('MeshEngine: waiting for advert id from $remoteId');
+      } else {
+        debugPrint('MeshEngine: peripheral role vs $peerId, notify-only');
+      }
+      return true;
+    }
+    return false;
+  }
 
+  /// Volunteer "READY TO HELP" maps to BLE advertising. Scanning continues
+  /// so inbound SOS is still heard while hidden.
+  Future<void> setAdvertisingEnabled(bool enabled) async {
+    if (!_running) return;
     try {
-      await _connect(device);
-      final characteristics = await _discover(device);
-      final dataChar = characteristics[meshCharacteristicUuid];
-      if (dataChar == null) return;
+      await _radio.setAdvertising(enabled);
+    } catch (e) {
+      debugPrint('MeshEngine: setAdvertising: $e');
+    }
+  }
 
-      final identity = await _readIdentity(characteristics[meshIdentityCharacteristicUuid]);
+  Future<void> _performSync(String remoteId) async {
+    try {
+      await _radio.connect(remoteId);
+      final identity = await _readIdentity(remoteId);
       if (identity != null) {
         _learnPeerIdentity(remoteId, identity.id, identity.name);
       }
 
-      final peerIds = await _readBroadcastIndex(dataChar);
+      final peerIds = isWifiRemoteId(remoteId)
+          ? <String>{}
+          : await _radio.readBroadcastIndex(remoteId);
       final ours = await sl<StorageService>().getMeshBroadcasts();
 
       var pushed = 0;
@@ -890,45 +808,27 @@ class MeshEngine {
         if (peerIds.contains(packet.id)) continue;
         if (_deliveryLog[packet.id]?.contains(remoteId) ?? false) continue;
 
-        await dataChar.write(
+        await _radio.writePacket(
+          remoteId,
           Uint8List.fromList(utf8.encode(jsonEncode(packet.toJson()))),
-          withoutResponse: false,
         );
         _deliveryLog.putIfAbsent(packet.id, () => {}).add(remoteId);
         pushed++;
-        await Future.delayed(const Duration(milliseconds: 250));
+        await Future<void>.delayed(const Duration(milliseconds: 250));
       }
 
       if (pushed > 0) {
         debugPrint('MeshEngine: pushed $pushed packet(s) to $remoteId');
       }
     } finally {
-      await _disconnect(device);
+      await _radio.disconnect(remoteId);
     }
   }
 
-  Future<Set<String>> _readBroadcastIndex(
-    fbp.BluetoothCharacteristic characteristic,
-  ) async {
+  Future<_PeerIdentity?> _readIdentity(String remoteId) async {
     try {
-      final raw = await characteristic.read().timeout(const Duration(seconds: 6));
-      final decoded = jsonDecode(utf8.decode(raw));
-      if (decoded is! List) return {};
-      return decoded.whereType<String>().toSet();
-    } catch (e) {
-      debugPrint('MeshEngine: could not read peer index: $e');
-      return {};
-    }
-  }
-
-  Future<_PeerIdentity?> _readIdentity(
-    fbp.BluetoothCharacteristic? characteristic,
-  ) async {
-    if (characteristic == null) return null;
-    try {
-      final raw = await characteristic.read().timeout(const Duration(seconds: 6));
-      final decoded = jsonDecode(utf8.decode(raw));
-      if (decoded is! Map) return null;
+      final decoded = await _radio.readIdentity(remoteId);
+      if (decoded == null) return null;
       return _PeerIdentity(
         id: (decoded['id'] as String?) ?? '',
         name: (decoded['name'] as String?) ?? '',
@@ -940,50 +840,6 @@ class MeshEngine {
     }
   }
 
-  // ----------------------------------------------------------- GATT primitives
-
-  Future<void> _connect(fbp.BluetoothDevice device) async {
-    await device.connect(timeout: const Duration(seconds: 10), autoConnect: false);
-    if (Platform.isAndroid) {
-      try {
-        await device.requestMtu(512);
-      } catch (e) {
-        debugPrint('MeshEngine: MTU negotiation failed: $e');
-      }
-    }
-  }
-
-  Future<Map<String, fbp.BluetoothCharacteristic>> _discover(
-    fbp.BluetoothDevice device,
-  ) async {
-    final services =
-        await device.discoverServices().timeout(const Duration(seconds: 8));
-    final meshService = services
-        .where((s) => s.uuid == fbp.Guid(meshServiceUuid))
-        .firstOrNull;
-    if (meshService == null) throw StateError('peer exposes no mesh service');
-
-    final result = <String, fbp.BluetoothCharacteristic>{};
-    for (final characteristic in meshService.characteristics) {
-      if (characteristic.uuid == fbp.Guid(meshCharacteristicUuid)) {
-        result[meshCharacteristicUuid] = characteristic;
-      } else if (characteristic.uuid == fbp.Guid(meshIdentityCharacteristicUuid)) {
-        result[meshIdentityCharacteristicUuid] = characteristic;
-      }
-    }
-    return result;
-  }
-
-  Future<void> _disconnect(fbp.BluetoothDevice device) async {
-    try {
-      await device.disconnect();
-    } catch (e) {
-      debugPrint('MeshEngine: disconnect failed: $e');
-    }
-  }
-
-  /// Runs [operation] after every previously queued radio operation has
-  /// settled, returning [fallback] if it fails or overruns.
   Future<T> _enqueue<T>(
     String label,
     Future<T> Function() operation,
@@ -991,13 +847,13 @@ class MeshEngine {
   ) {
     final completer = Completer<T>();
 
-    _gattQueue = _gattQueue.then((_) async {
+    _radioQueue = _radioQueue.then((_) async {
       if (!_running) {
         completer.complete(fallback);
         return;
       }
       try {
-        completer.complete(await operation().timeout(_gattOpTimeout));
+        completer.complete(await operation().timeout(_radioOpTimeout));
       } catch (e) {
         debugPrint('MeshEngine: $label failed: $e');
         completer.complete(fallback);
@@ -1007,27 +863,29 @@ class MeshEngine {
     return completer.future;
   }
 
-  /// Re-reads the profile and restarts the advert so a renamed device is
-  /// identified correctly by peers.
+  /// Re-reads the profile and pushes identity to the native advert / GATT.
   Future<void> refreshIdentity() async {
-    if (!_gattReady) return;
-    await _startAdvertising();
+    final profile = await sl<StorageService>().getProfile();
+    _cachedDisplayName = profile['name'];
+    if (!_running) return;
+    await _radio.setIdentity(
+      displayName: _cachedDisplayName ?? '',
+      identityJson: _identityJson(),
+    );
   }
 
   void stop() {
     _running = false;
     _gattReady = false;
     _hardwareStarting = false;
-    _stopScanCycle();
+    _scanTimer?.cancel();
     _gossipTimer?.cancel();
     _cleanupTimer?.cancel();
-    _scanSubscription?.cancel();
-    _adapterSubscription?.cancel();
-    _scanSubscription = null;
-    _adapterSubscription = null;
+    _radioSubscription?.cancel();
+    _radioSubscription = null;
 
-    BlePeripheral.stopAdvertising().catchError(
-      (Object e) => debugPrint('MeshEngine: stopAdvertising failed: $e'),
+    _radio.stop().catchError(
+      (Object e) => debugPrint('MeshEngine: stop failed: $e'),
     );
 
     _activeNodes.clear();
@@ -1040,7 +898,19 @@ class MeshEngine {
     stop();
     await _nodeController.close();
     await _packetController.close();
+    await _statusController.close();
   }
+}
+
+class MeshStatusEvent {
+  final bool bleOn;
+  final bool wifiOn;
+  final bool gattReady;
+  const MeshStatusEvent({
+    required this.bleOn,
+    required this.wifiOn,
+    required this.gattReady,
+  });
 }
 
 class _PeerIdentity {

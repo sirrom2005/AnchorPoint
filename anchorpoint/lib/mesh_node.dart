@@ -20,6 +20,9 @@ class MeshNode {
   final String? relayNodeId;
   final List<String> resources; // Resources offered by this node
 
+  /// `ble` or `wifi`.
+  final String transport;
+
   const MeshNode({
     required this.id,
     required this.remoteId,
@@ -33,6 +36,7 @@ class MeshNode {
     this.rssi = -100,
     this.relayNodeId,
     this.resources = const [],
+    this.transport = 'ble',
   });
 
   MeshNode copyWith({
@@ -43,6 +47,7 @@ class MeshNode {
     double? latitude,
     double? longitude,
     List<String>? resources,
+    String? transport,
   }) {
     return MeshNode(
       id: id ?? this.id,
@@ -57,6 +62,7 @@ class MeshNode {
       longitude: longitude ?? this.longitude,
       relayNodeId: relayNodeId,
       resources: resources ?? this.resources,
+      transport: transport ?? this.transport,
     );
   }
 }

@@ -24,6 +24,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   StreamSubscription<MeshPacket>? _msgSubscription;
   bool _isSending = false;
+  String? _seenStableId;
 
   /// Set once we have actually exchanged an encrypted packet with this peer, so
   /// the header reflects reality instead of always claiming to be secure.
@@ -31,34 +32,64 @@ class _ChatScreenState extends State<ChatScreen> {
 
   /// Threads are keyed on the peer's stable mesh id where known, falling back
   /// to its transport address. Never on the display name, which can change.
-  String get _threadId => widget.node.stableId ?? widget.node.remoteId;
+  MeshNode get _peer => _meshService.resolvePeer(widget.node);
+
+  String get _threadId => _peer.stableId ?? _peer.remoteId;
 
   @override
   void initState() {
     super.initState();
     _loadHistory();
+    _meshService.addListener(_onMeshChanged);
     _msgSubscription = _meshService.incomingMessages.listen(_onPacket);
   }
 
   @override
   void dispose() {
+    _meshService.removeListener(_onMeshChanged);
     _msgSubscription?.cancel();
     _controller.dispose();
     _scrollController.dispose();
     super.dispose();
   }
 
+  void _onMeshChanged() {
+    final live = _meshService.resolvePeer(widget.node);
+    if (live.stableId == _seenStableId) return;
+    _seenStableId = live.stableId;
+    if (mounted) setState(() {});
+  }
+
   Future<void> _loadHistory() async {
-    final history = await _storageService.getChatHistory(_threadId);
+    final ids = <String>{_peer.remoteId};
+    final stable = _peer.stableId;
+    if (stable != null && stable.isNotEmpty) ids.add(stable);
+
+    final seen = <String>{};
+    final merged = <Map<String, dynamic>>[];
+    for (final id in ids) {
+      for (final message in await _storageService.getChatHistory(id)) {
+        final key = (message['packetId'] ??
+                '${message['sentAt']}|${message['cleartext']}|${message['sender']}')
+            .toString();
+        if (seen.add(key)) merged.add(message);
+      }
+    }
+    merged.sort((a, b) {
+      final aAt = DateTime.tryParse(a['sentAt'] as String? ?? '') ?? DateTime(0);
+      final bAt = DateTime.tryParse(b['sentAt'] as String? ?? '') ?? DateTime(0);
+      return aAt.compareTo(bAt);
+    });
+
     if (!mounted) return;
-    setState(() => _messages.addAll(history));
+    setState(() => _messages.addAll(merged));
     _scrollToBottom();
   }
 
   Future<void> _onPacket(MeshPacket packet) async {
     // Bind on the peer's stable identity. The old substring match on display
     // names leaked messages between similarly named peers.
-    if (!packetBelongsToPeer(packet, widget.node)) return;
+    if (!packetBelongsToPeer(packet, _peer)) return;
 
     if (packet.type == 'ACK') {
       final seq = int.tryParse(packet.payload);
@@ -68,6 +99,7 @@ class _ChatScreenState extends State<ChatScreen> {
     }
 
     if (packet.type != 'CHAT') return;
+    if (_messages.any((m) => m['packetId'] == packet.id)) return;
 
     final message = {
       'sender': 'THEM',
@@ -77,6 +109,7 @@ class _ChatScreenState extends State<ChatScreen> {
       'readable': packet.readable,
       'sentAt': DateTime.now().toIso8601String(),
       'status': 'READ',
+      'packetId': packet.id,
     };
 
     if (!mounted) return;
@@ -123,7 +156,7 @@ class _ChatScreenState extends State<ChatScreen> {
     await _storageService.saveChatMessage(_threadId, message);
 
     final outcome = await _meshService.sendChatMessage(
-      widget.node.remoteId,
+      _peer.remoteId,
       text,
       sequence: sequence,
     );
@@ -194,7 +227,7 @@ class _ChatScreenState extends State<ChatScreen> {
         backgroundColor: const Color(0xFF121820),
         title: const Text('Clear chat history?'),
         content: Text(
-          'This permanently deletes your message history with ${widget.node.id} on this device.',
+          'This permanently deletes your message history with ${_peer.id} on this device.',
         ),
         actions: [
           TextButton(
@@ -223,7 +256,7 @@ class _ChatScreenState extends State<ChatScreen> {
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(widget.node.id,
+            Text(_peer.id,
                 style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
             Text(
               _channelEncrypted

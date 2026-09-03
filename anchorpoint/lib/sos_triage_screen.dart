@@ -21,7 +21,7 @@ class _SOSTriageScreenState extends State<SOSTriageScreen> {
   final TextEditingController _notesController = TextEditingController();
 
   double _dragPosition = 0.0;
-  final double _sliderWidth = 280.0;
+  final double _sliderWidth = 300.0;
   TelemetryData? _currentTelemetry;
   bool _isDispatching = false;
 
@@ -93,7 +93,6 @@ class _SOSTriageScreenState extends State<SOSTriageScreen> {
                 _buildCategoryCard('SHELTER', '⛺ Shelter', Colors.blue),
               ],
             ),
-            const SizedBox(height: 20),
 
             Row(
               children: [
@@ -164,7 +163,7 @@ class _SOSTriageScreenState extends State<SOSTriageScreen> {
                   children: [
                     const Center(
                       child: Text(
-                        'SLIDE TO BROADCAST SOS >>>',
+                        'SLIDE TO BROADCAST SOS',
                         style: TextStyle(color: Color(0xFFFF3344), fontWeight: FontWeight.bold, fontSize: 12),
                       ),
                     ),

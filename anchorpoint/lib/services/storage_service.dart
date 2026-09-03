@@ -203,7 +203,13 @@ class StorageService {
       final all = await _loadChatMap();
       final thread = List<Map<String, dynamic>>.from(
         (all[threadId] as List<dynamic>? ?? const []).map(_asMap),
-      )..add(message);
+      );
+      final packetId = message['packetId'];
+      if (packetId != null &&
+          thread.any((m) => m['packetId'] == packetId)) {
+        return;
+      }
+      thread.add(message);
       all[threadId] = thread;
       await _saveChatMap(all);
     });
@@ -222,6 +228,25 @@ class StorageService {
     final thread = all[threadId] as List<dynamic>?;
     if (thread == null) return [];
     return thread.map(_asMap).toList();
+  }
+
+  Future<void> markChatAck(String threadId, int sequence, String status) async {
+    await _guarded(() async {
+      final all = await _loadChatMap();
+      final thread = List<Map<String, dynamic>>.from(
+        (all[threadId] as List<dynamic>? ?? const []).map(_asMap),
+      );
+      var changed = false;
+      for (final message in thread) {
+        if (message['sequence'] == sequence) {
+          message['status'] = status;
+          changed = true;
+        }
+      }
+      if (!changed) return;
+      all[threadId] = thread;
+      await _saveChatMap(all);
+    });
   }
 
   Future<void> clearChatHistory(String threadId) async {

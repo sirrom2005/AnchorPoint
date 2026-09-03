@@ -268,8 +268,9 @@ class _MeshRadarDashboardScreenState extends State<MeshRadarDashboardScreen>
           ),
           _buildBatteryIndicator(),
           IconButton(
-            constraints: const BoxConstraints(),
-            padding: const EdgeInsets.symmetric(horizontal: 8),
+            tooltip: 'Search',
+            constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+            padding: const EdgeInsets.symmetric(horizontal: 6),
             onPressed: () => Navigator.push(
               context,
               MaterialPageRoute(builder: (context) => const SearchScreen()),
@@ -277,8 +278,23 @@ class _MeshRadarDashboardScreenState extends State<MeshRadarDashboardScreen>
             icon: const Icon(Icons.search, color: Colors.white70, size: 20),
           ),
           IconButton(
-            constraints: const BoxConstraints(),
-            padding: const EdgeInsets.symmetric(horizontal: 8),
+            tooltip: 'Settings',
+            constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            onPressed: () async {
+              await Navigator.push(
+                context,
+                MaterialPageRoute(
+                    builder: (context) => const NetworkSettingsScreen()),
+              );
+              _loadEmergencyMode();
+            },
+            icon: const Icon(Icons.settings_outlined, color: Colors.white70, size: 20),
+          ),
+          IconButton(
+            tooltip: 'Profile',
+            constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+            padding: const EdgeInsets.symmetric(horizontal: 6),
             onPressed: () => Navigator.push(
               context,
               MaterialPageRoute(builder: (context) => const ProfileScreen()),
@@ -452,8 +468,8 @@ class _MeshRadarDashboardScreenState extends State<MeshRadarDashboardScreen>
                           padding: const EdgeInsets.only(bottom: 4),
                           child: Text(
                             '• ${DateFormat('h:mm a').format(broadcast.timestamp)} | '
-                            '${broadcast.senderName}: "${broadcast.content}"',
-                            maxLines: 1,
+                            '${broadcast.senderName}: ${broadcast.preview}',
+                            maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(fontSize: 13, color: Colors.white70),
                           ),

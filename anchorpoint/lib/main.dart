@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:flutter_background_service/flutter_background_service.dart';
 
@@ -10,9 +11,11 @@ import 'services/alert_service.dart';
 import 'services/telemetry_service.dart';
 import 'services/mesh_service.dart';
 import 'services/service_locator.dart';
+import 'services/mesh_engine.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
   setupServiceLocator();
   runApp(const AnchorPointApp());
 }
@@ -75,6 +78,7 @@ class _AnchorPointAppState extends State<AnchorPointApp> {
   final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
 
   StreamSubscription<SOSAlert>? _alertSubscription;
+  StreamSubscription<MeshPacket>? _chatNoticeSubscription;
   bool _alertVisible = false;
 
   @override
@@ -87,6 +91,8 @@ class _AnchorPointAppState extends State<AnchorPointApp> {
 
   Future<void> _startDeferredServices() async {
     _alertSubscription = sl<AlertService>().sosAlerts.listen(_showGlobalSOSAlert);
+    _chatNoticeSubscription =
+        sl<MeshService>().backgroundChat.listen(_showChatNotice);
     unawaited(sl<MeshService>().startRadio());
     unawaited(sl<TelemetryService>().initialize());
     unawaited(initializeBackgroundService());
@@ -95,6 +101,7 @@ class _AnchorPointAppState extends State<AnchorPointApp> {
   @override
   void dispose() {
     _alertSubscription?.cancel();
+    _chatNoticeSubscription?.cancel();
     super.dispose();
   }
 
@@ -116,6 +123,21 @@ class _AnchorPointAppState extends State<AnchorPointApp> {
         pageBuilder: (context, _, _) => _SOSAlertOverlay(alert: alert),
       );
       _alertVisible = false;
+    });
+  }
+
+  void _showChatNotice(MeshPacket packet) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final context = _navigatorKey.currentContext;
+      if (context == null) return;
+      final preview = packet.readable ? packet.payload : 'Encrypted message';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('${packet.senderName}: $preview'),
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 4),
+        ),
+      );
     });
   }
 

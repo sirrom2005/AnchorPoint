@@ -26,6 +26,16 @@ class MeshBroadcast {
 
   String get label => isUrgent ? 'MESH SOS' : 'RESOURCE';
 
+  /// Short line for lists; drops the raw `CATEGORY | n=2 | lat,lon` encoding.
+  String get preview {
+    final parsed = details;
+    if (parsed.notes.isNotEmpty) return parsed.notes;
+    return parsed.type;
+  }
+
+  /// Parsed triage fields from a `CATEGORY | n=2 | O2 | notes | lat,lon` payload.
+  BroadcastDetails get details => BroadcastDetails.parse(content);
+
   factory MeshBroadcast.fromPacket(MeshPacket packet) {
     return MeshBroadcast(
       id: packet.id,
@@ -52,6 +62,65 @@ class MeshBroadcast {
       content: (stored['p'] as String?) ?? '',
       timestamp: DateTime.tryParse(stored['stored_at'] as String? ?? '') ??
           DateTime.now(),
+    );
+  }
+}
+
+class BroadcastDetails {
+  final String type;
+  final int? headcount;
+  final bool needsOxygen;
+  final bool needsFormula;
+  final String? location;
+  final String notes;
+
+  const BroadcastDetails({
+    required this.type,
+    required this.headcount,
+    required this.needsOxygen,
+    required this.needsFormula,
+    required this.location,
+    required this.notes,
+  });
+
+  factory BroadcastDetails.parse(String content) {
+    final parts = content
+        .split('|')
+        .map((p) => p.trim())
+        .where((p) => p.isNotEmpty)
+        .toList();
+    String type = parts.isNotEmpty ? parts.first : 'GENERAL';
+    int? headcount;
+    var needsOxygen = false;
+    var needsFormula = false;
+    String? location;
+    final notes = <String>[];
+    for (var i = 1; i < parts.length; i++) {
+      final part = parts[i];
+      if (part.startsWith('n=')) {
+        headcount = int.tryParse(part.substring(2));
+      } else if (part == 'O2') {
+        needsOxygen = true;
+      } else if (part == 'FORMULA') {
+        needsFormula = true;
+      } else if (RegExp(r'^-?\d+\.\d+\s*,\s*-?\d+\.\d+$').hasMatch(part)) {
+        location = part;
+      } else {
+        notes.add(part);
+      }
+    }
+    if (parts.length == 1 && content.contains(':')) {
+      final split = content.split(':');
+      type = split.first.trim();
+      notes.add(split.sublist(1).join(':').trim());
+    }
+    return BroadcastDetails(
+      type: type,
+      headcount: headcount,
+      needsOxygen: needsOxygen,
+      needsFormula: needsFormula,
+      location: location,
+      notes: notes.join(' | '),
     );
   }
 }
