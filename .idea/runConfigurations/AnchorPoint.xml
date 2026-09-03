@@ -1,0 +1,7 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="AnchorPoint" type="FlutterRunConfigurationType" factoryName="Flutter">
+    <option name="additionalArgs" value="-d iPhone 15 Plus" />
+    <option name="filePath" value="$PROJECT_DIR$/anchorpoint/lib/main.dart" />
+    <method v="2" />
+  </configuration>
+</component>

@@ -1,0 +1,6 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="AnchorPoint tests" type="FlutterTestConfigType" factoryName="Flutter Test">
+    <option name="filePath" value="$PROJECT_DIR$/anchorpoint/test/srs_feature_test.dart" />
+    <method v="2" />
+  </configuration>
+</component>

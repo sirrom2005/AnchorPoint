@@ -5,6 +5,7 @@ import 'add_resource_screen.dart';
 import 'mesh_broadcast.dart';
 import 'services/storage_service.dart';
 import 'services/mesh_service.dart';
+import 'services/mesh_engine.dart';
 import 'services/service_locator.dart';
 
 class OfferHelpScreen extends StatefulWidget {
@@ -32,6 +33,7 @@ class _OfferHelpScreenState extends State<OfferHelpScreen> {
   Future<void> _toggleStatus(bool val) async {
     setState(() => _isAvailable = val);
     await _storageService.setVolunteerStatus(val);
+    await sl<MeshEngine>().setAdvertisingEnabled(val);
   }
 
   @override

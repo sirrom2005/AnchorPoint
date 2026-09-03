@@ -96,10 +96,15 @@ class _SOSTriageScreenState extends State<SOSTriageScreen> {
             const SizedBox(height: 20),
 
             Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                const Text('Headcount Needing Assistance:', style: TextStyle(fontWeight: FontWeight.bold)),
+                const Expanded(
+                  child: Text(
+                    'Headcount Needing Assistance:',
+                    style: TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                ),
                 Row(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
                     IconButton(
                       onPressed: () => setState(() => _headcount = (_headcount > 1) ? _headcount - 1 : 1),

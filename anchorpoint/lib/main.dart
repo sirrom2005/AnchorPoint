@@ -13,6 +13,7 @@ import 'services/service_locator.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  setupServiceLocator();
   runApp(const AnchorPointApp());
 }
 
@@ -75,20 +76,20 @@ class _AnchorPointAppState extends State<AnchorPointApp> {
 
   StreamSubscription<SOSAlert>? _alertSubscription;
   bool _alertVisible = false;
-  bool _ready = false;
 
   @override
   void initState() {
     super.initState();
-    unawaited(_boot());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_startDeferredServices());
+    });
   }
 
-  Future<void> _boot() async {
-    await setupServiceLocator();
-    sl<TelemetryService>().initialize();
+  Future<void> _startDeferredServices() async {
     _alertSubscription = sl<AlertService>().sosAlerts.listen(_showGlobalSOSAlert);
+    unawaited(sl<MeshService>().startRadio());
+    unawaited(sl<TelemetryService>().initialize());
     unawaited(initializeBackgroundService());
-    if (mounted) setState(() => _ready = true);
   }
 
   @override
@@ -132,52 +133,14 @@ class _AnchorPointAppState extends State<AnchorPointApp> {
           surface: Color(0xFF121820),
         ),
       ),
-      home: _ready
-          ? const MeshRadarDashboardScreen()
-          : const _StartupSplash(),
+      home: const MeshRadarDashboardScreen(),
     );
-
-    if (!_ready) return app;
 
     return MultiProvider(
       providers: [
         ChangeNotifierProvider<MeshService>.value(value: sl<MeshService>()),
       ],
       child: app,
-    );
-  }
-}
-
-class _StartupSplash extends StatelessWidget {
-  const _StartupSplash();
-
-  @override
-  Widget build(BuildContext context) {
-    return const Scaffold(
-      backgroundColor: Color(0xFF0A0E14),
-      body: Center(
-        child: Padding(
-          padding: EdgeInsets.symmetric(horizontal: 48),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Image(
-                image: AssetImage('assets/branding/splash.png'),
-                fit: BoxFit.contain,
-              ),
-              SizedBox(height: 28),
-              SizedBox(
-                width: 22,
-                height: 22,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  color: Colors.white,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
     );
   }
 }

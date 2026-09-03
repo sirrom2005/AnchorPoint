@@ -1,0 +1,62 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "AnchorPoint",
+      "request": "launch",
+      "type": "dart",
+      "program": "${workspaceFolder}/anchorpoint/lib/main.dart",
+      "cwd": "${workspaceFolder}/anchorpoint",
+      "deviceId": "iPhone 15 Plus"
+    },
+    {
+      "name": "AnchorPoint (NovaiPhone)",
+      "request": "launch",
+      "type": "dart",
+      "program": "${workspaceFolder}/anchorpoint/lib/main.dart",
+      "cwd": "${workspaceFolder}/anchorpoint",
+      "deviceId": "NovaiPhone"
+    },
+    {
+      "name": "AnchorPoint (iPad)",
+      "request": "launch",
+      "type": "dart",
+      "program": "${workspaceFolder}/anchorpoint/lib/main.dart",
+      "cwd": "${workspaceFolder}/anchorpoint",
+      "deviceId": "Rohan’s iPad"
+    },
+    {
+      "name": "AnchorPoint (Chrome)",
+      "request": "launch",
+      "type": "dart",
+      "program": "${workspaceFolder}/anchorpoint/lib/main.dart",
+      "cwd": "${workspaceFolder}/anchorpoint",
+      "deviceId": "chrome"
+    },
+    {
+      "name": "AnchorPoint (profile)",
+      "request": "launch",
+      "type": "dart",
+      "program": "${workspaceFolder}/anchorpoint/lib/main.dart",
+      "cwd": "${workspaceFolder}/anchorpoint",
+      "flutterMode": "profile",
+      "deviceId": "iPhone 15 Plus"
+    },
+    {
+      "name": "AnchorPoint (release)",
+      "request": "launch",
+      "type": "dart",
+      "program": "${workspaceFolder}/anchorpoint/lib/main.dart",
+      "cwd": "${workspaceFolder}/anchorpoint",
+      "flutterMode": "release",
+      "deviceId": "iPhone 15 Plus"
+    },
+    {
+      "name": "AnchorPoint tests",
+      "request": "launch",
+      "type": "dart",
+      "program": "${workspaceFolder}/anchorpoint/test/srs_feature_test.dart",
+      "cwd": "${workspaceFolder}/anchorpoint"
+    }
+  ]
+}

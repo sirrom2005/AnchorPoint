@@ -252,7 +252,22 @@ class MeshEngine {
 
     final current = await fbp.FlutterBluePlus.adapterState.first;
     if (current == fbp.BluetoothAdapterState.on) {
-      await _initHardware();
+      unawaited(_initHardware());
+    }
+  }
+
+  /// Volunteer "READY TO HELP" maps to BLE advertising. Scanning continues
+  /// so inbound SOS is still heard while hidden.
+  Future<void> setAdvertisingEnabled(bool enabled) async {
+    if (!_running) return;
+    if (enabled) {
+      if (_gattReady) await _startAdvertising();
+    } else {
+      try {
+        await BlePeripheral.stopAdvertising();
+      } catch (e) {
+        debugPrint('MeshEngine: stopAdvertising: $e');
+      }
     }
   }
 
@@ -459,6 +474,15 @@ class MeshEngine {
   String? _cachedDisplayName;
 
   Future<void> _startAdvertising() async {
+    final volunteer = await sl<StorageService>().getVolunteerStatus();
+    if (!volunteer) {
+      debugPrint('MeshEngine: volunteer offline; advertising suppressed');
+      try {
+        await BlePeripheral.stopAdvertising();
+      } catch (_) {}
+      return;
+    }
+
     final profile = await sl<StorageService>().getProfile();
     _cachedDisplayName = profile['name'];
 

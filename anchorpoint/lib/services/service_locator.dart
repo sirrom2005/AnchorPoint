@@ -11,26 +11,23 @@ import 'mesh_engine.dart';
 
 final GetIt sl = GetIt.instance;
 
-Future<void> setupServiceLocator() async {
-  // 1. Core Persistence
-  final storage = StorageService();
-  sl.registerSingleton<StorageService>(storage);
+/// Registers services without waiting on BLE, GPS, ObjectBox, or keygen.
+/// Those start after the first frame so the launch screen is not held.
+void setupServiceLocator() {
+  if (sl.isRegistered<StorageService>()) return;
 
-  // 2. Encryption
+  sl.registerSingleton<StorageService>(StorageService());
+
   final encryption = EncryptionService();
-  await encryption.initialize();
   sl.registerSingleton<EncryptionService>(encryption);
+  unawaited(encryption.initialize());
 
-  // 3. Mapping — ObjectBox must not block the native splash screen.
   final mapService = MapService();
   sl.registerSingleton<MapService>(mapService);
   unawaited(mapService.initialize());
 
-  // 4. Hardware/Network
   sl.registerLazySingleton<TelemetryService>(() => TelemetryService());
   sl.registerLazySingleton<MeshEngine>(() => MeshEngine());
   sl.registerLazySingleton<AlertService>(() => AlertService());
-  
-  // 5. High Level Business Logic
-  sl.registerLazySingleton<MeshService>(() => MeshService());
+  sl.registerSingleton<MeshService>(MeshService());
 }

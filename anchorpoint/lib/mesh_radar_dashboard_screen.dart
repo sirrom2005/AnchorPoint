@@ -232,6 +232,15 @@ class _MeshRadarDashboardScreenState extends State<MeshRadarDashboardScreen>
       color: _emergencyMode ? Colors.black : const Color(0xFF121820),
       child: Row(
         children: [
+          const Padding(
+            padding: EdgeInsets.only(right: 10),
+            child: Image(
+              image: AssetImage('assets/branding/splash.png'),
+              width: 32,
+              height: 32,
+              fit: BoxFit.contain,
+            ),
+          ),
           Expanded(
             child: SingleChildScrollView(
               scrollDirection: Axis.horizontal,

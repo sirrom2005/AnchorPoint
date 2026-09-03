@@ -1,0 +1,48 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "flutter pub get",
+      "type": "shell",
+      "command": "flutter pub get",
+      "options": {
+        "cwd": "${workspaceFolder}/anchorpoint"
+      },
+      "group": "build",
+      "problemMatcher": []
+    },
+    {
+      "label": "flutter build apk",
+      "type": "shell",
+      "command": "flutter build apk",
+      "options": {
+        "cwd": "${workspaceFolder}/anchorpoint"
+      },
+      "group": "build",
+      "problemMatcher": []
+    },
+    {
+      "label": "flutter build ios",
+      "type": "shell",
+      "command": "flutter build ios --no-codesign",
+      "options": {
+        "cwd": "${workspaceFolder}/anchorpoint"
+      },
+      "group": "build",
+      "problemMatcher": []
+    },
+    {
+      "label": "flutter test",
+      "type": "shell",
+      "command": "flutter test test/srs_feature_test.dart",
+      "options": {
+        "cwd": "${workspaceFolder}/anchorpoint"
+      },
+      "group": {
+        "kind": "test",
+        "isDefault": true
+      },
+      "problemMatcher": []
+    }
+  ]
+}

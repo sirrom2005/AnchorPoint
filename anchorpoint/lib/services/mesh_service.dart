@@ -39,14 +39,24 @@ class MeshService with ChangeNotifier {
   StreamSubscription? _nodeSubscription;
   StreamSubscription? _packetSubscription;
 
+  bool _radioStarted = false;
+
   MeshService() {
-    _initEngine();
+    unawaited(_hydrateLocalState());
   }
 
-  Future<void> _initEngine() async {
+  /// Restores cached SOS/resources without touching the radio.
+  Future<void> _hydrateLocalState() async {
     _deviceId = await _storageService.getDeviceId();
     _isSOSActive = await _storageService.getSOSActive();
     await _restoreCachedBroadcasts();
+    notifyListeners();
+  }
+
+  /// Starts BLE after the first frame so launch is not blocked on GATT.
+  Future<void> startRadio() async {
+    if (_radioStarted) return;
+    _radioStarted = true;
 
     _adapterSubscription = FlutterBluePlus.adapterState.listen((state) {
       if (state == BluetoothAdapterState.on) {
@@ -157,7 +167,21 @@ class MeshService with ChangeNotifier {
 
     final notes = (data['notes'] as String?)?.trim() ?? '';
     final category = data['category'] as String? ?? 'GENERAL';
-    final payload = notes.isEmpty ? category : '$category: $notes';
+    final headcount = data['headcount'];
+    final oxygen = data['requiresOxygen'] == true;
+    final formula = data['requiresInfantFormula'] == true;
+    final lat = data['latitude'];
+    final lon = data['longitude'];
+
+    final parts = <String>[category];
+    if (headcount != null) parts.add('n=$headcount');
+    if (oxygen) parts.add('O2');
+    if (formula) parts.add('FORMULA');
+    if (notes.isNotEmpty) parts.add(notes);
+    if (lat is num && lon is num && (lat != 0 || lon != 0)) {
+      parts.add('${lat.toStringAsFixed(4)},${lon.toStringAsFixed(4)}');
+    }
+    final payload = parts.join(' | ');
 
     await _engine.broadcastPacket(payload, 'SOS');
     return _discoveredNodes.length;
